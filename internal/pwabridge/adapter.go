@@ -1,0 +1,531 @@
+package pwabridge
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Agent-Field/codeaf/internal/guard"
+	"github.com/Agent-Field/codeaf/internal/remote"
+	"github.com/Agent-Field/codeaf/internal/session"
+)
+
+// This file is the one place the bridge knows codeaf's own client. It turns a
+// *remote.Client into an Engine: a conversation the hub can number, fold and
+// fan out, and the four things a phone can do to it.
+
+// remoteEngine is an Engine over a remote client.
+type remoteEngine struct {
+	client *remote.Client
+	agent  *remote.Agent
+	out    chan Event
+
+	start Snapshot
+
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+	stops  []func()
+
+	mu      sync.Mutex
+	turn    uint64
+	running bool
+	closed  bool
+}
+
+// eventRoom is how many events may wait for the hub's pump.
+const eventRoom = 512
+
+// OpenRemote wraps a client that has already been dialled. It reads the
+// conversation as it stands, then starts listening for everything after.
+func OpenRemote(client *remote.Client) (Engine, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	e := &remoteEngine{
+		client: client,
+		agent:  client.Agent(),
+		out:    make(chan Event, eventRoom),
+		ctx:    ctx,
+		cancel: cancel,
+	}
+
+	// The lanes are opened BEFORE the transcript is read, so nothing that
+	// happens between the two is lost. A question or task that arrives twice
+	// folds into the same row.
+	questions, stopQ := e.agent.WatchQuestions()
+	tasks, stopT := e.agent.WatchTaskUpdates()
+	titles, stopTitle := e.agent.WatchTitle()
+	e.stops = append(e.stops, stopQ, stopT, stopTitle)
+
+	entries, live, stopLive := e.agent.AttachReplay()
+	e.stops = append(e.stops, stopLive)
+
+	e.start = Snapshot{
+		Title:     e.agent.Title(),
+		History:   historyOf(entries),
+		Questions: questionsOf(e.agent.OpenQuestions()),
+		Tasks:     []Task{},
+		Running:   live != nil,
+		Driving:   client.Driver().Yours,
+	}
+	e.running = live != nil
+
+	if live != nil {
+		e.turn++
+		e.pumpTurn(e.turn, "", live)
+	}
+	e.pumpLane("pwabridge.questions", questions)
+	e.pumpLane("pwabridge.tasks", tasks)
+	e.pumpLane("pwabridge.title", titles)
+	e.spawn("pwabridge.follow", e.follow)
+	e.spawn("pwabridge.driver", e.watchDriver)
+	e.spawn("pwabridge.health", e.watchHealth)
+	guard.Go("pwabridge.closer", func() {
+		<-e.ctx.Done()
+		e.wg.Wait()
+		close(e.out)
+	})
+	return e, nil
+}
+
+func (e *remoteEngine) State(context.Context) (Snapshot, error) { return e.start, nil }
+
+func (e *remoteEngine) Events() <-chan Event { return e.out }
+
+// spawn runs fn on a guarded goroutine the closer waits for. Nothing new
+// starts once the engine is closing, so the closer's wait can end.
+func (e *remoteEngine) spawn(scope string, fn func()) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return
+	}
+	e.wg.Add(1)
+	guard.Go(scope, func() {
+		defer e.wg.Done()
+		fn()
+	})
+}
+
+// emit hands one event to the hub, unless the engine is closing.
+func (e *remoteEngine) emit(ev Event) bool {
+	select {
+	case e.out <- ev:
+		return true
+	case <-e.ctx.Done():
+		return false
+	}
+}
+
+// pumpTurn forwards one turn's events. said, when not empty, is emitted when
+// the turn's first event arrives, so a queued message appears where its turn
+// starts and not in the middle of the one before it.
+func (e *remoteEngine) pumpTurn(turn uint64, said string, events <-chan session.Event) {
+	e.spawn("pwabridge.turn", func() {
+		pending := said
+		for {
+			select {
+			case <-e.ctx.Done():
+				return
+			case ev, ok := <-events:
+				if !ok {
+					return
+				}
+				if pending != "" {
+					if !e.emit(Event{Kind: KindSaid, Turn: turn, Text: pending}) {
+						return
+					}
+					pending = ""
+				}
+				out, keep := turnEvent(ev)
+				if !keep {
+					continue
+				}
+				out.Turn = turn
+				if out.Kind == KindTurnDone || out.Kind == KindError {
+					e.setRunning(false)
+				}
+				if !e.emit(out) {
+					return
+				}
+			}
+		}
+	})
+}
+
+// pumpLane forwards a standing lane: questions, tasks or the title.
+func (e *remoteEngine) pumpLane(scope string, events <-chan session.Event) {
+	if events == nil {
+		return
+	}
+	e.spawn(scope, func() {
+		for {
+			select {
+			case <-e.ctx.Done():
+				return
+			case ev, ok := <-events:
+				if !ok {
+					return
+				}
+				if out, keep := laneEvent(ev); keep && !e.emit(out) {
+					return
+				}
+			}
+		}
+	})
+}
+
+// follow forwards turns that another window started, a terminal on the
+// workstation included.
+func (e *remoteEngine) follow() {
+	turns := e.client.Follow()
+	for {
+		select {
+		case <-e.ctx.Done():
+			return
+		case t, ok := <-turns:
+			if !ok {
+				return
+			}
+			if t.Events == nil {
+				continue
+			}
+			e.setRunning(true)
+			e.pumpTurn(e.nextTurn(), strings.TrimSpace(t.Said), t.Events)
+		}
+	}
+}
+
+// watchDriver forwards who holds the keyboard.
+func (e *remoteEngine) watchDriver() {
+	last := e.client.Driver().Yours
+	for {
+		wake := e.client.DriverChanged()
+		select {
+		case <-e.ctx.Done():
+			return
+		case <-wake:
+		}
+		now := e.client.Driver().Yours
+		if now == last {
+			continue
+		}
+		last = now
+		driving := now
+		if !e.emit(Event{Kind: KindDriver, Driving: &driving}) {
+			return
+		}
+	}
+}
+
+// healthEvery is how often the bridge asks whether the link has given up.
+// The client redials by itself for minutes before it does.
+const healthEvery = 5 * time.Second
+
+// watchHealth closes the engine once its client has stopped for good, so the
+// hub tells every phone and the registry opens a fresh one on the next attach.
+func (e *remoteEngine) watchHealth() {
+	tick := time.NewTicker(healthEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case <-e.ctx.Done():
+			return
+		case <-tick.C:
+		}
+		if err := e.client.Err(); err != nil {
+			e.emit(Event{Kind: KindError, Text: err.Error()})
+			guard.Go("pwabridge.close", func() { _ = e.Close() })
+			return
+		}
+	}
+}
+
+func (e *remoteEngine) nextTurn() uint64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.turn++
+	return e.turn
+}
+
+func (e *remoteEngine) setRunning(on bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.running = on
+}
+
+func (e *remoteEngine) isRunning() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.running
+}
+
+// Submit sends a person's message. Pressing send on the phone is asking for
+// the keyboard, so the bridge takes it first when a terminal holds it.
+func (e *remoteEngine) Submit(ctx context.Context, text, mode string) error {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return errors.New("there is nothing to send")
+	}
+	if !e.client.Driver().Yours {
+		if err := e.client.Take(); err != nil {
+			return err
+		}
+	}
+	switch mode {
+	case ModeSteer:
+		if !e.isRunning() {
+			return e.submitTurn(ctx, text)
+		}
+		tail, err := e.agent.Steer(text)
+		if err != nil {
+			return err
+		}
+		// The running turn is already being forwarded; this is the same
+		// tail, so it is drained rather than drawn twice.
+		e.spawn("pwabridge.steer", func() { drain(e.ctx, tail) })
+		return e.emitSaid(text)
+	case ModeQueue:
+		if !e.isRunning() {
+			return e.submitTurn(ctx, text)
+		}
+		events, err := e.agent.FollowUp(text)
+		if err != nil {
+			return err
+		}
+		e.pumpTurn(e.nextTurn(), text, events)
+		return nil
+	case "", ModeSend:
+		if e.isRunning() {
+			events, err := e.agent.FollowUp(text)
+			if err != nil {
+				return err
+			}
+			e.pumpTurn(e.nextTurn(), text, events)
+			return nil
+		}
+		return e.submitTurn(ctx, text)
+	default:
+		return errors.New("unknown send mode " + mode)
+	}
+}
+
+func (e *remoteEngine) submitTurn(ctx context.Context, text string) error {
+	events, err := e.agent.Submit(ctx, text)
+	if err != nil {
+		return err
+	}
+	e.setRunning(true)
+	turn := e.nextTurn()
+	if !e.emit(Event{Kind: KindSaid, Turn: turn, Text: text}) {
+		return ErrClosed
+	}
+	e.pumpTurn(turn, "", events)
+	return nil
+}
+
+func (e *remoteEngine) emitSaid(text string) error {
+	e.mu.Lock()
+	turn := e.turn
+	e.mu.Unlock()
+	if !e.emit(Event{Kind: KindSaid, Turn: turn, Text: text}) {
+		return ErrClosed
+	}
+	return nil
+}
+
+// Answer resolves a question with one of its keys.
+func (e *remoteEngine) Answer(_ context.Context, id uint64, kind, key string) error {
+	if id == 0 || key == "" {
+		return errors.New("an answer needs a question and a key")
+	}
+	return e.agent.ResolveQuestion(session.Answer{
+		At:   time.Now(),
+		Kind: session.QuestionKind(kind),
+		ID:   id,
+		Key:  key,
+		From: "phone",
+	})
+}
+
+// Interrupt stops the running turn. Like the terminal's escape key it does
+// not wait.
+func (e *remoteEngine) Interrupt(context.Context) error {
+	e.agent.Interrupt()
+	return nil
+}
+
+// Take asks for the keyboard.
+func (e *remoteEngine) Take(context.Context) error { return e.client.Take() }
+
+// Close leaves the conversation. The engine on the workstation keeps running;
+// only this window goes away.
+func (e *remoteEngine) Close() error {
+	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return nil
+	}
+	e.closed = true
+	e.mu.Unlock()
+	e.cancel()
+	for _, stop := range e.stops {
+		stop()
+	}
+	return e.client.Close()
+}
+
+// drain reads a channel to its end so its sender is never stuck.
+func drain(ctx context.Context, events <-chan session.Event) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case _, ok := <-events:
+			if !ok {
+				return
+			}
+		}
+	}
+}
+
+// ── translation ─────────────────────────────────────────────────────────────
+
+// turnEvent is one event of a turn on the wire. Questions, tasks and the
+// title ride their own lanes, so the copies a turn also carries are dropped.
+func turnEvent(ev session.Event) (Event, bool) {
+	switch ev.Kind {
+	case session.EventTextDelta:
+		return Event{Kind: KindText, Text: ev.Text}, ev.Text != ""
+	case session.EventReasoning:
+		return Event{Kind: KindReasoning, Text: ev.Text}, ev.Text != ""
+	case session.EventToolBegin:
+		return Event{Kind: KindToolBegin, Tool: ev.Tool, Hint: ev.Hint, CallID: ev.CallID, Args: argsOf(ev)}, true
+	case session.EventToolOutput:
+		return Event{Kind: KindToolOutput, CallID: ev.CallID, Text: ev.Text}, ev.Text != ""
+	case session.EventToolEnd:
+		return Event{Kind: KindToolEnd, Tool: ev.Tool, Hint: ev.Hint, CallID: ev.CallID, Args: argsOf(ev), Output: ev.Output, Exit: ev.Exit}, true
+	case session.EventToolFailed:
+		return Event{Kind: KindToolEnd, Tool: ev.Tool, Hint: ev.Hint, CallID: ev.CallID, Args: argsOf(ev), Output: ev.Output, Exit: ev.Exit, Failed: true}, true
+	case session.EventRetrying:
+		return Event{Kind: KindRetrying, Text: ev.Text}, true
+	case session.EventNotice, session.EventRowNews:
+		return Event{Kind: KindNotice, Text: ev.Text}, ev.Text != ""
+	case session.EventCompacting:
+		return Event{Kind: KindNotice, Text: "compacting the conversation"}, true
+	case session.EventCompacted:
+		return Event{Kind: KindNotice, Text: "conversation compacted"}, true
+	case session.EventError:
+		return Event{Kind: KindError, Text: errorWords(ev)}, true
+	case session.EventTurnDone:
+		return Event{Kind: KindTurnDone}, true
+	}
+	return Event{}, false
+}
+
+// laneEvent is one event of a standing lane on the wire.
+func laneEvent(ev session.Event) (Event, bool) {
+	switch ev.Kind {
+	case session.EventQuestion:
+		if ev.Question == nil {
+			return Event{}, false
+		}
+		if !ev.Question.Open() {
+			return Event{Kind: KindQuestionGone, QuestionID: ev.Question.ID, Text: ev.Question.Withdrawn.Reason}, true
+		}
+		q := questionOf(*ev.Question)
+		return Event{Kind: KindQuestion, Question: &q}, true
+	case session.EventQuestionWithdrawn:
+		if ev.Question == nil {
+			return Event{}, false
+		}
+		reason := ""
+		if ev.Question.Withdrawn != nil {
+			reason = ev.Question.Withdrawn.Reason
+		}
+		return Event{Kind: KindQuestionGone, QuestionID: ev.Question.ID, Text: reason}, true
+	case session.EventQuestionAnswered:
+		if ev.Answer == nil {
+			return Event{}, false
+		}
+		return Event{Kind: KindQuestionGone, QuestionID: ev.Answer.ID, Text: "answered"}, true
+	case session.EventTaskProposal, session.EventTaskUpdate:
+		if ev.Task == nil {
+			return Event{}, false
+		}
+		t := Task{ID: ev.Task.ID, Title: ev.Task.Title, State: string(ev.Task.State), Branch: ev.Task.Branch, Result: ev.Task.Result}
+		return Event{Kind: KindTask, Task: &t}, true
+	case session.EventTitleChanged:
+		return Event{Kind: KindTitle, Text: ev.Text}, ev.Text != ""
+	}
+	return Event{}, false
+}
+
+func argsOf(ev session.Event) string {
+	if ev.ArgsText != "" {
+		return ev.ArgsText
+	}
+	return ev.Args
+}
+
+func errorWords(ev session.Event) string {
+	if ev.ErrWords != "" {
+		return ev.ErrWords
+	}
+	if ev.Err != nil {
+		return ev.Err.Error()
+	}
+	if ev.Text != "" {
+		return ev.Text
+	}
+	return "the turn stopped"
+}
+
+func questionOf(q session.Question) Question {
+	opts := q.Options
+	if len(opts) == 0 {
+		opts = session.AnswerOptions(q.Kind)
+	}
+	out := Question{ID: q.ID, Kind: string(q.Kind), Head: q.Head, Reason: q.Reason, Options: make([]Option, 0, len(opts))}
+	for _, o := range opts {
+		out.Options = append(out.Options, Option{Key: o.Key, Label: o.Label})
+	}
+	return out
+}
+
+func questionsOf(qs []session.Question) []Question {
+	out := make([]Question, 0, len(qs))
+	for _, q := range qs {
+		if q.Open() {
+			out = append(out, questionOf(q))
+		}
+	}
+	return out
+}
+
+// historyOf is the transcript as the app draws it. Lines the session wrote to
+// its model, and not to a person, are left out.
+func historyOf(entries []session.DisplayEntry) []Entry {
+	out := make([]Entry, 0, len(entries))
+	for _, d := range entries {
+		if d.ForModel {
+			continue
+		}
+		switch d.Role {
+		case "user":
+			out = append(out, Entry{Role: "user", Text: d.Text})
+		case "assistant":
+			if strings.TrimSpace(d.Text) != "" {
+				out = append(out, Entry{Role: "assistant", Text: d.Text})
+			}
+		case "tool":
+			out = append(out, Entry{Role: "tool", Tool: d.Tool, Hint: d.Hint, CallID: d.CallID, Args: d.Args, Output: clip(d.Output)})
+		case "note", "aside":
+			if strings.TrimSpace(d.Text) != "" {
+				out = append(out, Entry{Role: "notice", Text: d.Text})
+			}
+		}
+	}
+	return out
+}

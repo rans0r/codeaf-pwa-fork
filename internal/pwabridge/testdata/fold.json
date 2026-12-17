@@ -1,0 +1,117 @@
+[
+	{
+		"name": "a turn streams text into one row and settles",
+		"events": [
+			{"seq": 1, "kind": "said", "text": "fix the test"},
+			{"seq": 2, "kind": "reasoning", "text": "look at "},
+			{"seq": 3, "kind": "reasoning", "text": "it"},
+			{"seq": 4, "kind": "text", "text": "Done "},
+			{"seq": 5, "kind": "text", "text": "now."},
+			{"seq": 6, "kind": "turn_done"}
+		],
+		"want": {
+			"seq": 6,
+			"history": [
+				{"role": "user", "text": "fix the test"},
+				{"role": "reasoning", "text": "look at it"},
+				{"role": "assistant", "text": "Done now."}
+			],
+			"questions": [],
+			"tasks": [],
+			"running": false,
+			"driving": false
+		}
+	},
+	{
+		"name": "a tool call begins, streams output and ends on its own row",
+		"events": [
+			{"seq": 1, "kind": "said", "text": "run it"},
+			{"seq": 2, "kind": "text", "text": "Running."},
+			{"seq": 3, "kind": "tool_begin", "call_id": "c1", "tool": "bash", "hint": "go test", "args": "{\"cmd\":\"go test\"}"},
+			{"seq": 4, "kind": "tool_output", "call_id": "c1", "text": "ok "},
+			{"seq": 5, "kind": "tool_output", "call_id": "c1", "text": "pkg"},
+			{"seq": 6, "kind": "text", "text": "Passed."},
+			{"seq": 7, "kind": "tool_end", "call_id": "c1", "tool": "bash", "hint": "go test", "exit": 0}
+		],
+		"want": {
+			"seq": 7,
+			"history": [
+				{"role": "user", "text": "run it"},
+				{"role": "assistant", "text": "Running."},
+				{"role": "tool", "tool": "bash", "hint": "go test", "call_id": "c1", "args": "{\"cmd\":\"go test\"}", "output": "ok pkg", "exit": 0},
+				{"role": "assistant", "text": "Passed."}
+			],
+			"questions": [],
+			"tasks": [],
+			"running": true,
+			"driving": false
+		}
+	},
+	{
+		"name": "a retry drops what the failed attempt streamed",
+		"events": [
+			{"seq": 1, "kind": "said", "text": "hi"},
+			{"seq": 2, "kind": "text", "text": "Hel"},
+			{"seq": 3, "kind": "retrying", "text": "rate limited"},
+			{"seq": 4, "kind": "text", "text": "Hello"},
+			{"seq": 5, "kind": "turn_done"}
+		],
+		"want": {
+			"seq": 5,
+			"history": [
+				{"role": "user", "text": "hi"},
+				{"role": "assistant", "text": "Hello"}
+			],
+			"questions": [],
+			"tasks": [],
+			"running": false,
+			"driving": false
+		}
+	},
+	{
+		"name": "questions open and close, tasks update in place, title and keyboard follow",
+		"events": [
+			{"seq": 1, "kind": "question", "question": {"id": 7, "kind": "consent", "head": "run rm -rf build?", "options": [{"key": "1", "label": "allow once"}, {"key": "3", "label": "deny"}]}},
+			{"seq": 2, "kind": "question", "question": {"id": 8, "kind": "task", "head": "start a task?", "options": []}},
+			{"seq": 3, "kind": "question_closed", "question_id": 7, "text": "answered"},
+			{"seq": 4, "kind": "task", "task": {"id": 1, "title": "lint", "state": "running"}},
+			{"seq": 5, "kind": "task", "task": {"id": 1, "title": "lint", "state": "done", "branch": "task/lint"}},
+			{"seq": 6, "kind": "title", "text": "Fix the flaky test"},
+			{"seq": 7, "kind": "driver", "driving": true},
+			{"seq": 8, "kind": "notice", "text": "compacting"},
+			{"seq": 9, "kind": "error", "text": "provider down"}
+		],
+		"want": {
+			"seq": 9,
+			"title": "Fix the flaky test",
+			"history": [
+				{"role": "notice", "text": "compacting"},
+				{"role": "error", "text": "provider down"}
+			],
+			"questions": [{"id": 8, "kind": "task", "head": "start a task?", "options": []}],
+			"tasks": [{"id": 1, "title": "lint", "state": "done", "branch": "task/lint"}],
+			"running": false,
+			"driving": true
+		}
+	},
+	{
+		"name": "an error ends the turn and stops pending calls",
+		"events": [
+			{"seq": 1, "kind": "said", "text": "go"},
+			{"seq": 2, "kind": "tool_begin", "call_id": "c9", "tool": "bash", "hint": "sleep"},
+			{"seq": 3, "kind": "error", "text": "interrupted"}
+		],
+		"want": {
+			"seq": 3,
+			"history": [
+				{"role": "user", "text": "go"},
+				{"role": "tool", "tool": "bash", "hint": "sleep", "call_id": "c9"},
+				{"role": "error", "text": "interrupted"}
+			],
+			"questions": [],
+			"tasks": [],
+			"running": false,
+			"driving": false
+		}
+	}
+]
