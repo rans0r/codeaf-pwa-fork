@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -235,8 +236,11 @@ func (c *conn) drainActions() {
 	for {
 		select {
 		case q := <-c.acts:
+			// What changes the conversation still goes; a list
+			// nobody is left to read does not.
 			switch q.Type {
-			case ActionSubmit, ActionAnswer, ActionApproval:
+			case ActionSubmit, ActionAnswer, ActionApproval,
+				ActionEffort, ActionModel, ActionRewindTo, ActionTaskStart:
 				c.one(q)
 			}
 		default:
@@ -278,42 +282,98 @@ func (c *conn) one(q queuedAction) {
 func (c *conn) run(hub *Hub, a Action) {
 	ctx, done := context.WithTimeout(context.Background(), actionTimeout)
 	defer done()
-	err := c.act(ctx, hub.Engine(), a)
+	reply, err := c.act(ctx, hub.Engine(), a)
 	if err != nil {
 		c.log.Info("action refused", "type", a.Type, "repo", hub.Repo(), "err", err)
-		code := CodeFailed
-		if errors.Is(err, errBadAction) {
-			code = CodeBadRequest
-		}
-		c.send(Frame{Type: FrameError, Ref: a.Ref, Repo: hub.Repo(), Code: code, Message: err.Error()})
+		c.send(Frame{Type: FrameError, Ref: a.Ref, Repo: hub.Repo(), Code: errorCode(err), Message: err.Error()})
 		return
 	}
-	c.send(Frame{Type: FrameAck, Ref: a.Ref, Repo: hub.Repo()})
+	if reply == nil {
+		reply = &Frame{Type: FrameAck}
+	}
+	reply.Ref, reply.Repo = a.Ref, hub.Repo()
+	c.send(*reply)
+}
+
+// errorCode is the code a refusal goes back with.
+func errorCode(err error) string {
+	var r *refusal
+	switch {
+	case errors.As(err, &r):
+		return r.code
+	case errors.Is(err, errBadAction):
+		return CodeBadRequest
+	}
+	return CodeFailed
 }
 
 var errBadAction = errors.New("unknown action")
 
-func (c *conn) act(ctx context.Context, eng Engine, a Action) error {
+// act carries out one action. Most are answered with an ack; one that has
+// something to say returns the frame that says it.
+func (c *conn) act(ctx context.Context, eng Engine, a Action) (*Frame, error) {
 	switch a.Type {
 	case ActionSubmit:
 		c.log.Info("message sent", "login", c.login, "mode", a.Mode, "chars", len(a.Text))
-		return eng.Submit(ctx, a.Text, a.Mode)
+		return nil, eng.Submit(ctx, a.Text, a.Mode, a.Ref)
 	case ActionCancel:
-		return eng.Interrupt(ctx)
+		return nil, eng.Interrupt(ctx)
 	case ActionTake:
-		return eng.Take(ctx)
+		return nil, eng.Take(ctx)
 	case ActionAnswer:
 		c.log.Info("question answered", "login", c.login, "kind", a.Kind, "key", a.Key)
-		return eng.Answer(ctx, a.QuestionID, a.Kind, a.Key)
+		return nil, eng.Answer(ctx, a.QuestionID, a.Kind, a.Key)
 	case ActionApproval:
 		key, ok := approvalKeys[a.Decision]
 		if !ok {
-			return errors.Join(errBadAction, errors.New("decision must be allow, deny or always_allow"))
+			return nil, errors.Join(errBadAction, errors.New("decision must be allow, deny or always_allow"))
 		}
 		c.log.Info("approval answered", "login", c.login, "decision", a.Decision)
-		return eng.Answer(ctx, a.ApprovalID, "consent", key)
+		return nil, eng.Answer(ctx, a.ApprovalID, "consent", key)
 	}
-	return errors.Join(errBadAction, errors.New("unknown action "+a.Type))
+	return c.chip(ctx, eng, a)
+}
+
+// chip carries out the actions behind the app's slash-command chips. The
+// fields are checked for being there; whether a word is a rung or an index a
+// point is the engine's to say.
+func (c *conn) chip(ctx context.Context, eng Engine, a Action) (*Frame, error) {
+	switch a.Type {
+	case ActionEffort:
+		rung := strings.TrimSpace(a.Effort)
+		if rung == "" {
+			return nil, refuse(CodeBadRequest, "say which effort")
+		}
+		c.log.Info("effort set", "login", c.login, "effort", rung)
+		return nil, eng.SetEffort(ctx, rung)
+	case ActionModel:
+		model := strings.TrimSpace(a.Model)
+		if model == "" {
+			return nil, refuse(CodeBadRequest, "say which model")
+		}
+		c.log.Info("model set", "login", c.login, "model", model)
+		return nil, eng.SetModel(ctx, model)
+	case ActionRewindList:
+		points, err := eng.RewindPoints(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return &Frame{Type: FrameRewindPoints, Points: points}, nil
+	case ActionRewindTo:
+		if a.Index <= 0 {
+			return nil, refuse(CodeBadRequest, "say which point to rewind to")
+		}
+		c.log.Info("conversation rewound", "login", c.login, "index", a.Index)
+		return nil, eng.Rewind(ctx, a.Index)
+	case ActionTaskStart:
+		brief := strings.TrimSpace(a.Brief)
+		if brief == "" {
+			return nil, refuse(CodeBadRequest, "say what the task is")
+		}
+		c.log.Info("task started", "login", c.login, "chars", len(brief))
+		return nil, eng.StartTask(ctx, brief)
+	}
+	return nil, errors.Join(errBadAction, errors.New("unknown action "+a.Type))
 }
 
 // approvalKeys are the consent question's own answer keys.

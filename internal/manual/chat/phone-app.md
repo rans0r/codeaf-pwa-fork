@@ -19,4 +19,4 @@ A turn keeps running when the phone locks. When it comes back it is sent what it
 
 ## What does the phone not do yet — slash commands
 
-The phone sends messages, answers questions and approvals, stops a turn and switches between workspaces. Slash commands such as `/model` and `/compact` are still typed in a terminal.
+The phone sends messages, answers questions and approvals, stops a turn and switches between workspaces. It can also do what `/effort`, `/model`, `/rewind` and `/task <brief>` do in a terminal: set how hard the model thinks, switch the model, cut the conversation back to an earlier message, and start a background task. A rewind waits until no turn is running. Other slash commands, such as `/compact`, are still typed in a terminal; typed into the phone's message box they reach the model as ordinary words.

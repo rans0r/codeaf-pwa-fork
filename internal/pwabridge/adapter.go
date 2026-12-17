@@ -6,7 +6,10 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
+	"github.com/Agent-Field/codeaf/internal/config"
+	"github.com/Agent-Field/codeaf/internal/effort"
 	"github.com/Agent-Field/codeaf/internal/guard"
 	"github.com/Agent-Field/codeaf/internal/remote"
 	"github.com/Agent-Field/codeaf/internal/session"
@@ -43,6 +46,11 @@ type remoteEngine struct {
 	// pumped is every turn stream already being forwarded, so a turn that
 	// reaches the bridge by two roads is drawn once.
 	pumped map[<-chan session.Event]bool
+
+	// shown is the settings the phones were last told, so a change is
+	// announced once whether the bridge made it or the engine pushed it.
+	settingsMu sync.Mutex
+	shown      Settings
 }
 
 // eventRoom is how many events may wait for the hub's pump.
@@ -63,7 +71,9 @@ func OpenRemote(client *remote.Client) (Engine, error) {
 
 	// The lanes are opened BEFORE the transcript is read, so nothing that
 	// happens between the two is lost. A question or task that arrives twice
-	// folds into the same row.
+	// folds into the same row. The settings' wake is taken before they are
+	// read for the same reason.
+	settingsMoved := e.agent.WriterChanges()
 	questions, stopQ := e.agent.WatchQuestions()
 	tasks, stopT := e.agent.WatchTaskUpdates()
 	titles, stopTitle := e.agent.WatchTitle()
@@ -80,6 +90,9 @@ func OpenRemote(client *remote.Client) (Engine, error) {
 		Running:   live != nil,
 		Driving:   client.Driver().Yours,
 	}
+	e.shown = e.settings()
+	shown := e.shown
+	e.start.Settings = &shown
 	e.running = live != nil
 
 	if live != nil {
@@ -92,6 +105,7 @@ func OpenRemote(client *remote.Client) (Engine, error) {
 	e.pumpLane("pwabridge.title", titles)
 	e.spawn("pwabridge.follow", e.follow)
 	e.spawn("pwabridge.driver", e.watchDriver)
+	e.spawn("pwabridge.settings", func() { e.watchSettings(settingsMoved) })
 	e.spawn("pwabridge.health", e.watchHealth)
 	guard.Go("pwabridge.closer", func() {
 		<-e.ctx.Done()
@@ -137,6 +151,8 @@ type turnPlan struct {
 	// so a queued message appears where its turn starts and not in the
 	// middle of the one before it.
 	said string
+	// ref is the submit's, carried on said.
+	ref string
 	// queued is a follow-up waiting behind the running turn: the
 	// conversation counts as busy until it starts or is turned away.
 	queued bool
@@ -164,6 +180,7 @@ func (e *remoteEngine) pumpTurn(plan turnPlan, events <-chan session.Event) {
 
 func (e *remoteEngine) forward(plan turnPlan, events <-chan session.Event) {
 	turn, pending, started, queued := plan.turn, plan.said, false, plan.queued
+	said := func() bool { return e.emit(Event{Kind: KindSaid, Turn: turn, Text: pending, Ref: plan.ref}) }
 	gated := plan.steered
 	var steerID uint64
 	spent := false
@@ -190,7 +207,7 @@ func (e *remoteEngine) forward(plan turnPlan, events <-chan session.Event) {
 			// A follow-up the engine turned away still shows what was
 			// sent.
 			if pending != "" && !gated {
-				e.emit(Event{Kind: KindSaid, Turn: turn, Text: pending})
+				said()
 			}
 			finish()
 			return
@@ -235,7 +252,7 @@ func (e *remoteEngine) forward(plan turnPlan, events <-chan session.Event) {
 			e.started(turn, queued)
 		}
 		if pending != "" {
-			if !e.emit(Event{Kind: KindSaid, Turn: turn, Text: pending}) {
+			if !said() {
 				return
 			}
 			pending = ""
@@ -409,34 +426,32 @@ func (e *remoteEngine) isRunning() bool {
 
 // Submit sends a person's message. Pressing send on the phone is asking for
 // the keyboard, so the bridge takes it first when a terminal holds it.
-func (e *remoteEngine) Submit(ctx context.Context, text, mode string) error {
+func (e *remoteEngine) Submit(ctx context.Context, text, mode, ref string) error {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return errors.New("there is nothing to send")
 	}
 	e.sending.Lock()
 	defer e.sending.Unlock()
-	if !e.client.Driver().Yours {
-		if err := e.client.Take(); err != nil {
-			return err
-		}
+	if err := e.drive(); err != nil {
+		return err
 	}
 	switch mode {
 	case ModeSteer:
 		if !e.isRunning() {
-			return e.submitTurn(ctx, text)
+			return e.submitTurn(ctx, text, ref)
 		}
 		tail, err := e.agent.Steer(text)
 		// Over the wire the refusal arrives as its words, not the sentinel.
 		if errors.Is(err, session.ErrNothingToSteer) || (err != nil && err.Error() == session.ErrNothingToSteer.Error()) {
 			// The turn ended, or the one queued has not started yet:
 			// the words go as a message of their own.
-			return e.followUp(text)
+			return e.followUp(text, ref)
 		}
 		if err != nil {
 			return err
 		}
-		if err := e.emitSaid(text); err != nil {
+		if err := e.emitSaid(text, ref); err != nil {
 			return err
 		}
 		// The tail is a second view of the running turn, which is
@@ -446,36 +461,45 @@ func (e *remoteEngine) Submit(ctx context.Context, text, mode string) error {
 		return nil
 	case ModeQueue:
 		if !e.isRunning() {
-			return e.submitTurn(ctx, text)
+			return e.submitTurn(ctx, text, ref)
 		}
-		return e.followUp(text)
+		return e.followUp(text, ref)
 	case "", ModeSend:
 		if e.isRunning() {
-			return e.followUp(text)
+			return e.followUp(text, ref)
 		}
-		return e.submitTurn(ctx, text)
+		return e.submitTurn(ctx, text, ref)
 	default:
 		return errors.New("unknown send mode " + mode)
 	}
 }
 
-func (e *remoteEngine) followUp(text string) error {
+// drive takes the keyboard when a terminal holds it. Anything a person
+// presses on the phone is asking for it, as a send is.
+func (e *remoteEngine) drive() error {
+	if e.client.Driver().Yours {
+		return nil
+	}
+	return e.client.Take()
+}
+
+func (e *remoteEngine) followUp(text, ref string) error {
 	events, err := e.agent.FollowUp(text)
 	if err != nil {
 		return err
 	}
-	e.pumpTurn(turnPlan{turn: e.nextTurn(), said: text, queued: true}, events)
+	e.pumpTurn(turnPlan{turn: e.nextTurn(), said: text, ref: ref, queued: true}, events)
 	return nil
 }
 
-func (e *remoteEngine) submitTurn(ctx context.Context, text string) error {
+func (e *remoteEngine) submitTurn(ctx context.Context, text, ref string) error {
 	events, err := e.agent.Submit(ctx, text)
 	if err != nil {
 		return err
 	}
 	turn := e.nextTurn()
 	e.started(turn, false)
-	if !e.emit(Event{Kind: KindSaid, Turn: turn, Text: text}) {
+	if !e.emit(Event{Kind: KindSaid, Turn: turn, Text: text, Ref: ref}) {
 		return ErrClosed
 	}
 	e.pumpTurn(turnPlan{turn: turn}, events)
@@ -489,9 +513,9 @@ func (e *remoteEngine) currentTurn() uint64 {
 	return e.live
 }
 
-func (e *remoteEngine) emitSaid(text string) error {
+func (e *remoteEngine) emitSaid(text, ref string) error {
 	turn := e.currentTurn()
-	if !e.emit(Event{Kind: KindSaid, Turn: turn, Text: text}) {
+	if !e.emit(Event{Kind: KindSaid, Turn: turn, Text: text, Ref: ref}) {
 		return ErrClosed
 	}
 	return nil
@@ -520,6 +544,212 @@ func (e *remoteEngine) Interrupt(context.Context) error {
 
 // Take asks for the keyboard.
 func (e *remoteEngine) Take(context.Context) error { return e.client.Take() }
+
+// ── settings, rewind and tasks ──────────────────────────────────────────────
+
+// settings reads the model and the thinking rung. Both are memory reads of
+// the fact set the engine pushes, so this asks the wire nothing.
+func (e *remoteEngine) settings() Settings {
+	s := Settings{Model: e.agent.Model(), EffortSupported: e.agent.EffortSupported()}
+	if s.EffortSupported {
+		s.Effort = e.agent.ResolvedEffort()
+		if s.Effort == "" {
+			// No rung is the model deciding, which the terminal calls auto.
+			s.Effort = config.EffortWord(effort.None)
+		}
+	}
+	return s
+}
+
+// noteSettings tells the phones the settings when they differ from what they
+// were last told. It is called after the bridge's own change and on every
+// push, and whichever reads the change first announces it.
+func (e *remoteEngine) noteSettings() bool {
+	e.settingsMu.Lock()
+	defer e.settingsMu.Unlock()
+	now := e.settings()
+	if now == e.shown {
+		return true
+	}
+	e.shown = now
+	return e.emit(Event{Kind: KindSettings, Settings: &now})
+}
+
+// watchSettings announces a change another window made, or the engine's
+// correction of one this bridge assumed.
+func (e *remoteEngine) watchSettings(moved <-chan struct{}) {
+	for {
+		select {
+		case <-e.ctx.Done():
+			return
+		case <-moved:
+		}
+		// The next wake is registered before this one is read, so a push
+		// between the two is not missed.
+		moved = e.agent.WriterChanges()
+		if !e.noteSettings() {
+			return
+		}
+	}
+}
+
+// SetEffort sets the conversation's thinking rung, by any of the words the
+// terminal's /effort takes.
+func (e *remoteEngine) SetEffort(_ context.Context, word string) error {
+	if !e.agent.EffortSupported() {
+		return refuse(CodeUnsupported, "this conversation's engine has no effort setting")
+	}
+	rung, ok := effort.Parse(word)
+	if !ok {
+		return refuse(CodeBadRequest, word+" is not an effort; say one of "+strings.Join(config.EffortChoices, ", "))
+	}
+	e.sending.Lock()
+	defer e.sending.Unlock()
+	if err := e.drive(); err != nil {
+		return err
+	}
+	took, err := e.agent.SetConversationEffortChecked(rung.String())
+	if err != nil {
+		return err
+	}
+	if !took {
+		return errors.New("the engine did not take effort " + config.EffortWord(rung))
+	}
+	e.noteSettings()
+	return nil
+}
+
+// SetModel switches the conversation's model. The checked setter reports
+// only an ownership refusal and assumes the rest took; the engine's next push
+// of its facts lands over the assumption, and the phones are told what it
+// says.
+func (e *remoteEngine) SetModel(_ context.Context, model string) error {
+	e.sending.Lock()
+	defer e.sending.Unlock()
+	if err := e.drive(); err != nil {
+		return err
+	}
+	if err := e.agent.SetModelChecked(model); err != nil {
+		return err
+	}
+	e.noteSettings()
+	return nil
+}
+
+// rewindRoom is how many points a list carries: the newest ones, which are
+// what a phone rewinds to.
+const rewindRoom = 50
+
+// rewindLabelRoom and rewindSaidRoom bound a point's label (runes) and the
+// words put back in the composer (bytes).
+const (
+	rewindLabelRoom = 80
+	rewindSaidRoom  = 8 << 10
+)
+
+// RewindPoints is the messages a person said that the conversation can be
+// cut back to. The cuts inside a turn the terminal also offers are left out:
+// on a phone a list of messages is the list to pick from.
+func (e *remoteEngine) RewindPoints(context.Context) ([]RewindPoint, error) {
+	return rewindPointsOf(e.agent.RewindPoints()), nil
+}
+
+func rewindPointsOf(points []session.RewindPoint) []RewindPoint {
+	out := []RewindPoint{}
+	for _, p := range points {
+		if !p.Turn {
+			continue
+		}
+		rp := RewindPoint{Index: p.Index, Label: label(p.Said, rewindLabelRoom)}
+		if len(p.Said) <= rewindSaidRoom {
+			rp.Said = p.Said
+		}
+		out = append(out, rp)
+	}
+	if over := len(out) - rewindRoom; over > 0 {
+		out = out[over:]
+	}
+	return out
+}
+
+// label is the first non-blank line of s, cut to room runes.
+func label(s string, room int) string {
+	line := ""
+	for l := range strings.SplitSeq(s, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			line = l
+			break
+		}
+	}
+	if utf8.RuneCountInString(line) <= room {
+		return line
+	}
+	runes := []rune(line)
+	return strings.TrimSpace(string(runes[:room-1])) + "…"
+}
+
+// Rewind cuts the conversation back to a point. The engine refuses while a
+// turn runs; the bridge refuses first, by name, when it can see one.
+func (e *remoteEngine) Rewind(_ context.Context, index int) error {
+	e.sending.Lock()
+	defer e.sending.Unlock()
+	if e.isRunning() {
+		return refuse(CodeBusy, "a turn is running; stop it or let it finish before rewinding")
+	}
+	if err := e.drive(); err != nil {
+		return err
+	}
+	if _, err := e.agent.RewindAt(index); err != nil {
+		// Over the wire the refusal arrives as its words, not the sentinel.
+		if err.Error() == session.ErrTurnInFlight.Error() {
+			return refuse(CodeBusy, err.Error())
+		}
+		return err
+	}
+	// RewindAt answers with what it dropped; what is left is read again,
+	// as the terminal rebuilds its own view after a rewind.
+	if !e.emit(Event{Kind: kindReset, history: historyOf(e.agent.Transcript())}) {
+		return ErrClosed
+	}
+	return nil
+}
+
+// taskStartLate is the terminal's words for a start the engine never
+// confirmed. Trying again could start the work twice, so it says so.
+const taskStartLate = "the engine has not confirmed the start; the task may already be running"
+
+// StartTask hands a brief to a background task the way the terminal's
+// `/task <brief>` does: a leading "solo", or the profile's standing choice of
+// one worker, starts it on one. The terminal's --best, --cheap and --on stay
+// part of the brief here.
+func (e *remoteEngine) StartTask(ctx context.Context, brief string) error {
+	brief = strings.TrimSpace(brief)
+	solo := config.TaskStartAt(config.ProfileDir()) == config.TaskStartSingle
+	if word, rest, _ := strings.Cut(brief, " "); word == "solo" {
+		brief, solo = strings.TrimSpace(rest), true
+	}
+	if brief == "" {
+		return refuse(CodeBadRequest, "say what the task is")
+	}
+	e.sending.Lock()
+	defer e.sending.Unlock()
+	if err := e.drive(); err != nil {
+		return err
+	}
+	_, _, note, err := e.agent.StartTask(ctx, brief, solo)
+	if errors.Is(err, session.ErrSendUnanswered) {
+		return errors.New(taskStartLate)
+	}
+	if err != nil {
+		return err
+	}
+	// The task's own row arrives on the task lane. A note is the engine's
+	// word on where the work stands, which only an unusual start has.
+	if note != "" {
+		e.emit(Event{Kind: KindNotice, Text: note})
+	}
+	return nil
+}
 
 // Close leaves the conversation. The engine on the workstation keeps running;
 // only this window goes away.

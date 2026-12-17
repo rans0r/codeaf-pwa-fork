@@ -71,6 +71,11 @@ App to bridge:
 | `question.answer` | `question_id`, `kind`, `key` (one of the question's `options`) |
 | `approval.respond` | `approval_id`, `decision`: `allow`, `deny` or `always_allow` |
 | `keyboard.take` | |
+| `settings.effort` | `effort`: `auto`, `low`, `medium`, `high`, `xhigh` or `max` |
+| `settings.model` | `model` |
+| `rewind.list` | answered with `rewind.points` |
+| `rewind.to` | `index`, a point's `index` from `rewind.points` |
+| `task.start` | `brief`, as typed after `/task`; a leading `solo` starts it on one worker |
 | `ping` | |
 
 Bridge to app:
@@ -78,14 +83,15 @@ Bridge to app:
 | type | fields |
 | --- | --- |
 | `hello` | `version`, `login`, `repos` |
-| `state.snapshot` | `repo`, `snapshot`: `epoch`, `seq`, `title`, `history`, `questions`, `tasks`, `running`, `driving`, `truncated` |
+| `state.snapshot` | `repo`, `snapshot`: `epoch`, `seq`, `title`, `history`, `questions`, `tasks`, `running`, `driving`, `settings`, `truncated` |
 | `event` | `repo`, `event`: `seq`, `kind`, and the kind's fields |
 | `ack`, `pong` | `ref` |
+| `rewind.points` | `ref`, `repo`, `points`: `[{index, label, said}]`, oldest first, at most the newest 50 |
 | `error` | `code`, `message`; on `resync` the app attaches again with its epoch and last seq, on `engine_stopped` it attaches again for a fresh snapshot |
 
 Event kinds: `said`, `text`, `reasoning`, `tool_begin`, `tool_output`,
 `tool_end`, `retrying`, `notice`, `error`, `turn_done`, `title`, `question`,
-`question_closed`, `task`, `driver`. A reattach with the same `epoch` and a
+`question_closed`, `task`, `driver`, `settings`. A reattach with the same `epoch` and a
 `last_seq` the bridge still holds gets an `ack` and the missed events; anything
 else gets a snapshot. Seqs count from 1 in each epoch, and a conversation the
 bridge let go of and opened again starts a new one.
@@ -93,6 +99,30 @@ bridge let go of and opened again starts a new one.
 Actions from one connection reach the engine one at a time, in the order sent,
 except `turn.cancel`, which goes at once. A send still waiting when stop is
 pressed is answered with an error and not sent.
+
+`settings` is `{model, effort, effort_supported}`, on the snapshot and as an
+event that replaces it whole. `effort` is the rung the next turn will use
+(`auto` when the model decides), which can differ from the one asked for when
+a level set on the model outranks it; `model` or `effort` is left out when the
+engine cannot say. The event follows a change made from a phone or anywhere
+else.
+
+A `said` event that a `turn.submit` produced carries that submit's `ref`: at
+once for a send or a steer, and when its turn starts for a queued message, so
+the app can clear its outbox exactly. Every phone on the repo sees it, so a
+phone's refs should be unique to it (a random id, not a counter). The fold
+ignores it.
+
+The slash commands are actions because the engine reads `/effort high` sent
+as a message as words to the model. Every action that changes the
+conversation takes the keyboard first, as a send does. They answer `ack`, or
+`error` with `bad_request` (an empty field, an effort not on the ladder, index
+0), `unsupported` (an engine with no effort setting) or `busy` (`rewind.to`
+while a turn is running). A rewind point is a message a person said; rewinding
+to it drops that message and everything after it, and `said` is its words for
+the composer, left out over 8 KiB. After a rewind the bridge starts a new epoch
+and sends every phone on the repo a `resync` error, so each attaches again and
+gets a fresh snapshot.
 
 ## Upgrading upstream
 
