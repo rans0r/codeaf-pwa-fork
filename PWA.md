@@ -75,7 +75,7 @@ App to bridge:
 | `settings.model` | `model` |
 | `rewind.list` | answered with `rewind.points` |
 | `rewind.to` | `index`, a point's `index` from `rewind.points` |
-| `task.start` | `brief`, as typed after `/task`; a leading `solo` starts it on one worker |
+| `task.start` | `brief`; a leading `solo` starts it on one worker. `/task`'s `--best` and `--cheap` flags are not read and stay part of the brief |
 | `ping` | |
 
 Bridge to app:
@@ -116,13 +116,16 @@ ignores it.
 The slash commands are actions because the engine reads `/effort high` sent
 as a message as words to the model. Every action that changes the
 conversation takes the keyboard first, as a send does. They answer `ack`, or
-`error` with `bad_request` (an empty field, an effort not on the ladder, index
-0), `unsupported` (an engine with no effort setting) or `busy` (`rewind.to`
+`error` with `bad_request` (an empty field, an effort not on the ladder, a
+model named `auto`, index 0, or a rewind point that is gone: read the list
+again), `unsupported` (an engine with no effort setting) or `busy` (`rewind.to`
 while a turn is running). A rewind point is a message a person said; rewinding
 to it drops that message and everything after it, and `said` is its words for
 the composer, left out over 8 KiB. After a rewind the bridge starts a new epoch
 and sends every phone on the repo a `resync` error, so each attaches again and
-gets a fresh snapshot.
+gets a fresh snapshot. Sends made between the rewind's ack and that attach
+are answered `not_attached`; the app should attach first, then send. A stop
+also stops a `task.start` still queued behind it.
 
 ## Upgrading upstream
 

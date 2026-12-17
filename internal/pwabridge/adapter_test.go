@@ -25,6 +25,9 @@ type wireAgent struct {
 	model     string
 	points    []session.RewindPoint
 	cuts      []int
+	// cutErr is what RewindAt answers instead of cutting, as the engine's
+	// words arrive over the wire.
+	cutErr error
 	// kept is the history a cut leaves.
 	kept  []session.DisplayEntry
 	tasks []string
@@ -126,6 +129,9 @@ func (a *wireAgent) RewindPoints() []session.RewindPoint {
 func (a *wireAgent) RewindAt(index int) ([]session.DisplayEntry, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.cutErr != nil {
+		return nil, a.cutErr
+	}
 	a.cuts = append(a.cuts, index)
 	dropped := a.history[len(a.kept):]
 	a.history = append([]session.DisplayEntry{}, a.kept...)

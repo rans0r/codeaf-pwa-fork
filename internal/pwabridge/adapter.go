@@ -624,6 +624,11 @@ func (e *remoteEngine) SetEffort(_ context.Context, word string) error {
 // of its facts lands over the assumption, and the phones are told what it
 // says.
 func (e *remoteEngine) SetModel(_ context.Context, model string) error {
+	// The terminal reads "auto" as un-pinning the model, which the checked
+	// setter does not do; refusing it is better than naming a model "auto".
+	if strings.EqualFold(strings.TrimSpace(model), "auto") {
+		return refuse(CodeBadRequest, "pick a model by name; auto is set at the terminal")
+	}
 	e.sending.Lock()
 	defer e.sending.Unlock()
 	if err := e.drive(); err != nil {
@@ -701,8 +706,14 @@ func (e *remoteEngine) Rewind(_ context.Context, index int) error {
 	}
 	if _, err := e.agent.RewindAt(index); err != nil {
 		// Over the wire the refusal arrives as its words, not the sentinel.
-		if err.Error() == session.ErrTurnInFlight.Error() {
-			return refuse(CodeBusy, err.Error())
+		switch msg := err.Error(); {
+		case msg == session.ErrTurnInFlight.Error():
+			return refuse(CodeBusy, msg)
+		case msg == session.ErrNothingToRewind.Error(),
+			strings.Contains(msg, "is not a rewind point"):
+			// A list read before someone else rewound points at a cut
+			// that is gone: the phone should read the list again.
+			return refuse(CodeBadRequest, msg)
 		}
 		return err
 	}

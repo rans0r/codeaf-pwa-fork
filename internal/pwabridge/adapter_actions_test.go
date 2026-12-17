@@ -247,3 +247,24 @@ func TestAdapterSaidCarriesTheSubmitsRef(t *testing.T) {
 		t.Fatalf("queued said = %+v", said)
 	}
 }
+
+func TestAdapterRefusesAutoAsAModelName(t *testing.T) {
+	agent := newWireAgent()
+	eng, _ := openOver(t, agent)
+	before := agent.Model()
+	if err := eng.SetModel(context.Background(), " Auto "); codeOf(err) != CodeBadRequest {
+		t.Fatalf("set model auto: %v", err)
+	}
+	if got := agent.Model(); got != before {
+		t.Fatalf("engine model = %q, want it left at %q", got, before)
+	}
+}
+
+func TestAdapterRefusesARewindToAPointThatIsGone(t *testing.T) {
+	agent := newWireAgent()
+	agent.cutErr = errors.New("session: 999 is not a rewind point; the nearest is 3")
+	eng, _ := openOver(t, agent)
+	if err := eng.Rewind(context.Background(), 999); codeOf(err) != CodeBadRequest {
+		t.Fatalf("rewind to a stale index: %v", err)
+	}
+}

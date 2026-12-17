@@ -262,7 +262,9 @@ func (c *conn) one(q queuedAction) {
 		c.send(Frame{Type: FrameError, Ref: a.Ref, Code: CodeNotAttached, Message: "open a project first"})
 		return
 	}
-	if a.Type == ActionSubmit && c.cancels.Load() != q.cancels {
+	// A task start spends like a send, so a stop pressed after it was
+	// queued stops it too.
+	if (a.Type == ActionSubmit || a.Type == ActionTaskStart) && c.cancels.Load() != q.cancels {
 		c.send(Frame{Type: FrameError, Ref: a.Ref, Repo: hub.Repo(), Code: CodeFailed, Message: "stopped before it was sent"})
 		return
 	}
