@@ -394,5 +394,139 @@
    "running": false,
    "driving": false
   }
+ },
+ {
+  "name": "settings replace the whole set, and a field the engine no longer reads goes",
+  "start": {
+   "seq": 0,
+   "history": [],
+   "questions": [],
+   "tasks": [],
+   "running": false,
+   "driving": false,
+   "settings": {
+    "model": "model-a",
+    "effort": "high",
+    "effort_supported": true
+   }
+  },
+  "events": [
+   {
+    "seq": 1,
+    "kind": "settings",
+    "settings": {
+     "model": "model-b",
+     "effort": "max",
+     "effort_supported": true
+    }
+   },
+   {
+    "seq": 2,
+    "kind": "settings",
+    "settings": {
+     "model": "model-c",
+     "effort_supported": false
+    }
+   }
+  ],
+  "want": {
+   "seq": 2,
+   "history": [],
+   "questions": [],
+   "tasks": [],
+   "running": false,
+   "driving": false,
+   "settings": {
+    "model": "model-c",
+    "effort_supported": false
+   }
+  }
+ },
+ {
+  "name": "settings arrive on a snapshot that had none, and a turn leaves them alone",
+  "events": [
+   {
+    "seq": 1,
+    "kind": "settings",
+    "settings": {
+     "model": "model-a",
+     "effort": "auto",
+     "effort_supported": true
+    }
+   },
+   {
+    "seq": 2,
+    "kind": "said",
+    "text": "hi"
+   },
+   {
+    "seq": 3,
+    "kind": "turn_done"
+   }
+  ],
+  "want": {
+   "seq": 3,
+   "history": [
+    {
+     "role": "user",
+     "text": "hi"
+    }
+   ],
+   "questions": [],
+   "tasks": [],
+   "running": false,
+   "driving": false,
+   "settings": {
+    "model": "model-a",
+    "effort": "auto",
+    "effort_supported": true
+   }
+  }
+ },
+ {
+  "name": "a said event's ref is for the outbox and folds like any other said",
+  "events": [
+   {
+    "seq": 1,
+    "kind": "said",
+    "ref": "s1",
+    "text": "first"
+   },
+   {
+    "seq": 2,
+    "kind": "text",
+    "text": "ok"
+   },
+   {
+    "seq": 3,
+    "kind": "turn_done"
+   },
+   {
+    "seq": 4,
+    "kind": "said",
+    "text": "second"
+   }
+  ],
+  "want": {
+   "seq": 4,
+   "history": [
+    {
+     "role": "user",
+     "text": "first"
+    },
+    {
+     "role": "assistant",
+     "text": "ok"
+    },
+    {
+     "role": "user",
+     "text": "second"
+    }
+   ],
+   "questions": [],
+   "tasks": [],
+   "running": true,
+   "driving": false
+  }
  }
 ]

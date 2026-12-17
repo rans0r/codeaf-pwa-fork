@@ -22,6 +22,15 @@ type wireAgent struct {
 	stops     int
 	questions chan session.Event
 	answers   []session.Answer
+	model     string
+	points    []session.RewindPoint
+	cuts      []int
+	// cutErr is what RewindAt answers instead of cutting, as the engine's
+	// words arrive over the wire.
+	cutErr error
+	// kept is the history a cut leaves.
+	kept  []session.DisplayEntry
+	tasks []string
 }
 
 func newWireAgent() *wireAgent {
@@ -81,8 +90,6 @@ func (a *wireAgent) InterruptFor(session.StopDoor) {
 
 func (a *wireAgent) Compact(context.Context) error                             { return nil }
 func (a *wireAgent) Close() error                                              { return nil }
-func (a *wireAgent) Model() string                                             { return "test-model" }
-func (a *wireAgent) SetModel(string)                                           {}
 func (a *wireAgent) SetContextWindow(int)                                      {}
 func (a *wireAgent) ReasoningFor(string) string                                { return "" }
 func (a *wireAgent) ReasoningLevels() map[string]string                        { return nil }
@@ -97,8 +104,50 @@ func (a *wireAgent) Title() string                                             {
 func (a *wireAgent) Usage() session.Usage                                      { return session.Usage{} }
 func (a *wireAgent) ContextTokens() int                                        { return 0 }
 func (a *wireAgent) EarlierHistory() session.EarlierHistory                    { return session.EarlierHistory{} }
-func (a *wireAgent) RewindPoints() []session.RewindPoint                       { return nil }
-func (a *wireAgent) RewindAt(int) ([]session.DisplayEntry, error)              { return nil, nil }
+
+func (a *wireAgent) Model() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.model == "" {
+		return "test-model"
+	}
+	return a.model
+}
+
+func (a *wireAgent) SetModel(model string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.model = model
+}
+
+func (a *wireAgent) RewindPoints() []session.RewindPoint {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]session.RewindPoint{}, a.points...)
+}
+
+func (a *wireAgent) RewindAt(index int) ([]session.DisplayEntry, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.cutErr != nil {
+		return nil, a.cutErr
+	}
+	a.cuts = append(a.cuts, index)
+	dropped := a.history[len(a.kept):]
+	a.history = append([]session.DisplayEntry{}, a.kept...)
+	return dropped, nil
+}
+
+func (a *wireAgent) StartTask(_ context.Context, brief string, solo bool) (uint64, string, string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	word := "crew"
+	if solo {
+		word = "solo"
+	}
+	a.tasks = append(a.tasks, word+":"+brief)
+	return uint64(len(a.tasks)), brief, "", nil
+}
 
 func (a *wireAgent) Transcript() []session.DisplayEntry {
 	a.mu.Lock()
@@ -120,6 +169,12 @@ func (a *wireAgent) ResolveQuestion(answer session.Answer) error {
 // openOver dials a real client against a real engine holding agent, and
 // wraps it.
 func openOver(t *testing.T, agent *wireAgent) (*remoteEngine, *Hub) {
+	t.Helper()
+	return openOverAgent(t, agent)
+}
+
+// openOverAgent is openOver for an agent that adds doors to a wireAgent.
+func openOverAgent(t *testing.T, agent remote.WrappedAgent) (*remoteEngine, *Hub) {
 	t.Helper()
 	loop, err := remote.Loopback(remote.Hello{Workspace: "/repo", Back: true}, remote.Options{
 		Boot: func(remote.Hello) (*remote.Engine, error) {
@@ -202,7 +257,7 @@ func TestAdapterStreamsATurnThePhoneStarted(t *testing.T) {
 	eng, h := openOver(t, agent)
 	att, _ := h.Attach(h.Epoch(), 0)
 
-	if err := eng.Submit(context.Background(), "run the tests", ModeSend); err != nil {
+	if err := eng.Submit(context.Background(), "run the tests", ModeSend, ""); err != nil {
 		t.Fatal(err)
 	}
 	turn := agent.turn(t, 0)
@@ -240,11 +295,11 @@ func TestAdapterQueuesASecondMessageBehindTheRunningTurn(t *testing.T) {
 	agent := newWireAgent()
 	eng, h := openOver(t, agent)
 	att, _ := h.Attach(h.Epoch(), 0)
-	if err := eng.Submit(context.Background(), "first", ModeSend); err != nil {
+	if err := eng.Submit(context.Background(), "first", ModeSend, ""); err != nil {
 		t.Fatal(err)
 	}
 	first := agent.turn(t, 0)
-	if err := eng.Submit(context.Background(), "second", ModeSend); err != nil {
+	if err := eng.Submit(context.Background(), "second", ModeSend, ""); err != nil {
 		t.Fatal(err)
 	}
 	second := agent.turn(t, 1)

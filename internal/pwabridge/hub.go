@@ -18,12 +18,33 @@ type Engine interface {
 	// Events is everything that happens after State. It is closed when the
 	// engine goes away.
 	Events() <-chan Event
-	Submit(ctx context.Context, text, mode string) error
+	// Submit sends a message. ref is the action's, for the said event the
+	// message produces.
+	Submit(ctx context.Context, text, mode, ref string) error
 	Answer(ctx context.Context, questionID uint64, kind, key string) error
 	Interrupt(ctx context.Context) error
 	Take(ctx context.Context) error
+	// SetEffort and SetModel change the conversation's settings. A change
+	// that moved them is followed by a KindSettings event.
+	SetEffort(ctx context.Context, rung string) error
+	SetModel(ctx context.Context, model string) error
+	// RewindPoints is where the conversation can be cut, oldest first.
+	RewindPoints(ctx context.Context) ([]RewindPoint, error)
+	// Rewind cuts the conversation at a point's Index and then sends a
+	// kindReset event with the history as it now stands.
+	Rewind(ctx context.Context, index int) error
+	// StartTask hands a brief to a background task, as `/task` does.
+	StartTask(ctx context.Context, brief string) error
 	Close() error
 }
+
+// refusal is an engine's no that names its own error code, so the phone can
+// tell a bad request or a busy conversation from a failure.
+type refusal struct{ code, msg string }
+
+func (r *refusal) Error() string { return r.msg }
+
+func refuse(code, msg string) error { return &refusal{code: code, msg: msg} }
 
 // RingSize is how many events a hub keeps for a phone that comes back from a
 // locked screen. Past it, the phone gets a fresh snapshot instead.
@@ -42,11 +63,12 @@ var ErrClosed = errors.New("this conversation's engine has stopped")
 type Hub struct {
 	repo   string
 	engine Engine
-	// epoch names this life of the hub. Seqs restart at 1 in every hub, so a
-	// seq is only worth replaying from inside the epoch that numbered it.
-	epoch string
 
-	mu     sync.Mutex
+	mu sync.Mutex
+	// epoch names this life of the hub's history. Seqs restart at 1 in every
+	// epoch, so a seq is only worth replaying from inside the epoch that
+	// numbered it. A rewind starts a new one.
+	epoch  string
 	state  *state
 	seq    uint64
 	ring   []Event // oldest first, at most RingSize
@@ -106,8 +128,12 @@ func newEpoch() string {
 	return hex.EncodeToString(b[:])
 }
 
-// Epoch names this life of the hub; see [Hub.epoch].
-func (h *Hub) Epoch() string { return h.epoch }
+// Epoch names this life of the hub's history; see [Hub.epoch].
+func (h *Hub) Epoch() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.epoch
+}
 
 // Repo is the workspace this hub serves.
 func (h *Hub) Repo() string { return h.repo }
@@ -138,6 +164,10 @@ func (h *Hub) Pump() {
 func (h *Hub) publish(ev Event) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if ev.Kind == kindReset {
+		h.reset(ev.history)
+		return
+	}
 	h.seq++
 	ev.Seq = h.seq
 	h.state.fold(ev)
@@ -154,6 +184,24 @@ func (h *Hub) publish(ev Event) {
 			// blocked on: it comes back with its last seq.
 			s.drop()
 		}
+	}
+}
+
+// reset starts a new epoch over a history the engine rewrote. No event can
+// say "the past changed", so nothing is replayed across it: every connection
+// is dropped, is told to resync, and comes back with the old epoch to a fresh
+// snapshot. It arrives on the engine's feed, so it lands after every event
+// sent before the rewind and before any sent after it.
+func (h *Hub) reset(history []Entry) {
+	snap := h.state.snap
+	snap.History = history
+	snap.Truncated = false
+	h.state = newState(snap)
+	h.epoch = newEpoch()
+	h.seq = 0
+	h.ring = nil
+	for s := range h.subs {
+		s.drop()
 	}
 }
 

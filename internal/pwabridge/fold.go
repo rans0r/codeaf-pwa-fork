@@ -99,6 +99,13 @@ func (st *state) fold(ev Event) {
 		if ev.Driving != nil {
 			s.Driving = *ev.Driving
 		}
+	case KindSettings:
+		// The whole set comes each time, so a field the engine can no
+		// longer read goes away rather than keeping a stale value.
+		if ev.Settings != nil {
+			set := *ev.Settings
+			s.Settings = &set
+		}
 	}
 }
 
@@ -217,6 +224,10 @@ func (st *state) copy(seq uint64) Snapshot {
 	s.History = append([]Entry{}, s.History...)
 	s.Questions = append([]Question{}, s.Questions...)
 	s.Tasks = append([]Task{}, s.Tasks...)
+	if s.Settings != nil {
+		set := *s.Settings
+		s.Settings = &set
+	}
 	return s
 }
 
