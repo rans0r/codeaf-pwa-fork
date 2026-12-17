@@ -513,6 +513,10 @@ func run() error {
 	// and none of them should have to know which one this build prefers: the
 	// agentfield Python doctor runs `codeaf version`, the Go doctor runs
 	// `codeaf --version`, and a person types `-v`.
+	case "pwa":
+		// The phone app's bridge (pwa.go), added by the codeaf-pwa fork. It
+		// is kept off the usage page so the fork changes no upstream text.
+		return runPWA(os.Args[2:])
 	case "version", "--version", "-v":
 		return runVersion()
 	case "update":

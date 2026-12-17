@@ -58,6 +58,9 @@ const helpLineCap = 132
 //   - Git starts `git-credential` to ask for the chat's access over a pipe.
 var doorsOffThePage = map[string]bool{
 	"cell": true, "identity": true, "relay": true, "phone": true, "engine": true, "app": true, "tick": true, "clock": true, "wake": true, "show": true, "revise": true, "help": true, "sessionhost": true, "git-credential": true,
+	// `pwa` is the codeaf-pwa fork's phone bridge, documented in that fork's
+	// README rather than on the upstream usage page.
+	"pwa": true,
 }
 
 // THE FIRST GESTURE ON AN UNFAMILIAR DOOR IS `-h`, and it must not be a

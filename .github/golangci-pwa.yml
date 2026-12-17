@@ -1,0 +1,19 @@
+# Lint settings for the fork's own Go code (internal/pwabridge and
+# cmd/codeaf/pwa.go). Upstream keeps no golangci config, so this one is named
+# for the fork and passed with -c.
+version: "2"
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - copyloopvar
+    - errorlint
+    - gocritic
+    - gosec
+    - misspell
+    - noctx
+    - unconvert
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters: [bodyclose, gosec, noctx]
