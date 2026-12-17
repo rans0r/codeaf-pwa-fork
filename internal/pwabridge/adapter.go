@@ -254,25 +254,24 @@ func (e *remoteEngine) forward(plan turnPlan, events <-chan session.Event) {
 	}
 }
 
-// started marks turn as the one running now.
+// started marks turn as the one running now. The engine runs one turn at a
+// time, so whichever started last is the live one, whatever its number.
 func (e *remoteEngine) started(turn uint64, queued bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if queued {
 		e.waiting--
 	}
-	if turn >= e.live {
-		e.live = turn
-		e.running = true
-	}
+	e.live = turn
+	e.running = true
 }
 
-// ended marks a turn over. Only the newest turn's end makes the
-// conversation idle: an older one ending says nothing about the one after.
+// ended marks a turn over. Only the live turn's end makes the conversation
+// idle: an older one ending says nothing about the one after.
 func (e *remoteEngine) ended(turn uint64) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if turn >= e.live {
+	if turn == e.live {
 		e.running = false
 	}
 }
@@ -428,7 +427,8 @@ func (e *remoteEngine) Submit(ctx context.Context, text, mode string) error {
 			return e.submitTurn(ctx, text)
 		}
 		tail, err := e.agent.Steer(text)
-		if errors.Is(err, session.ErrNothingToSteer) {
+		// Over the wire the refusal arrives as its words, not the sentinel.
+		if errors.Is(err, session.ErrNothingToSteer) || (err != nil && err.Error() == session.ErrNothingToSteer.Error()) {
 			// The turn ended, or the one queued has not started yet:
 			// the words go as a message of their own.
 			return e.followUp(text)
