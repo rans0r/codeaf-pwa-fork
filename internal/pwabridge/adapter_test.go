@@ -357,21 +357,64 @@ func TestAdapterShowsAMessageWhoseTurnClosedEmpty(t *testing.T) {
 }
 
 // A steer's tail repeats the running turn, which is forwarded already. Only
-// the turn its words fall through into is new.
+// the turn its own words fall through into is new.
 func TestAdapterForwardsOnlyTheTurnASteerFallsInto(t *testing.T) {
 	e := bareEngine(t)
-	e.turn = 1
-	tail := make(chan session.Event, 8)
+	e.turn, e.live = 1, 1
+	mine := &session.SteerNote{ID: 7, Words: "use the other file"}
+	other := &session.SteerNote{ID: 8, Words: "and hurry"}
+	tail := make(chan session.Event, 16)
 	e.pumpTurn(turnPlan{steered: true}, tail)
+	tail <- session.Event{Kind: session.EventSteerAccepted, Steer: mine}
 	tail <- session.Event{Kind: session.EventTextDelta, Text: "the running turn"}
+	tail <- session.Event{Kind: session.EventSteerAccepted, Steer: other}
 	tail <- session.Event{Kind: session.EventTurnDone}
-	tail <- session.Event{Kind: session.EventSteerFellThrough}
+	tail <- session.Event{Kind: session.EventSteerFellThrough, Steer: other}
+	tail <- session.Event{Kind: session.EventTextDelta, Text: "not this one's"}
+	tail <- session.Event{Kind: session.EventSteerFellThrough, Steer: mine}
+	if !waitFor(e.isRunning) {
+		t.Fatal("not busy while the fallen-through words wait")
+	}
 	tail <- session.Event{Kind: session.EventTextDelta, Text: "the steer's own answer"}
 	tail <- session.Event{Kind: session.EventTurnDone}
 	got := until(t, e.out, KindTurnDone)
 	if len(got) != 2 || got[0].Text != "the steer's own answer" || got[0].Turn != 2 {
 		t.Fatalf("got %+v", got)
 	}
+}
+
+// A steer the model took leaves nothing new on its tail.
+func TestAdapterForwardsNothingFromAConsumedSteer(t *testing.T) {
+	e := bareEngine(t)
+	e.turn, e.live = 1, 1
+	mine := &session.SteerNote{ID: 3}
+	tail := make(chan session.Event, 8)
+	e.pumpTurn(turnPlan{steered: true}, tail)
+	tail <- session.Event{Kind: session.EventSteerAccepted, Steer: mine}
+	tail <- session.Event{Kind: session.EventSteerConsumed, Steer: mine}
+	tail <- session.Event{Kind: session.EventTextDelta, Text: "the running turn"}
+	tail <- session.Event{Kind: session.EventSteerFellThrough, Steer: mine}
+	tail <- session.Event{Kind: session.EventTextDelta, Text: "still the running turn"}
+	close(tail)
+	select {
+	case ev := <-e.out:
+		t.Fatalf("forwarded %+v", ev)
+	case <-time.After(150 * time.Millisecond):
+	}
+	if e.isRunning() {
+		t.Fatal("a consumed steer left the conversation busy")
+	}
+}
+
+// waitFor polls cond briefly.
+func waitFor(cond func() bool) bool {
+	for range 100 {
+		if cond() {
+			return true
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return false
 }
 
 // A follow-up queued behind a turn keeps the conversation busy after the

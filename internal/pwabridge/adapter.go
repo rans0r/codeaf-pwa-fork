@@ -163,11 +163,13 @@ func (e *remoteEngine) pumpTurn(plan turnPlan, events <-chan session.Event) {
 }
 
 func (e *remoteEngine) forward(plan turnPlan, events <-chan session.Event) {
-	turn, pending, started := plan.turn, plan.said, false
+	turn, pending, started, queued := plan.turn, plan.said, false, plan.queued
 	gated := plan.steered
+	var steerID uint64
+	spent := false
 	finish := func() {
 		if !started {
-			if plan.queued {
+			if queued {
 				e.mu.Lock()
 				e.waiting--
 				e.mu.Unlock()
@@ -194,9 +196,33 @@ func (e *remoteEngine) forward(plan turnPlan, events <-chan session.Event) {
 			return
 		}
 		if gated {
-			if ev.Kind == session.EventSteerFellThrough {
-				gated = false
+			// A steer's tail is read to its end, or the engine's pump
+			// would wait on it, but only this steer's own news counts:
+			// the first acceptance on it is its own, and every steer's
+			// news reaches every tail.
+			if spent || ev.Steer == nil {
+				continue
+			}
+			if steerID == 0 {
+				if ev.Kind == session.EventSteerAccepted {
+					steerID = ev.Steer.ID
+				}
+				continue
+			}
+			if ev.Steer.ID != steerID {
+				continue
+			}
+			switch ev.Kind {
+			case session.EventSteerConsumed:
+				spent = true
+			case session.EventSteerFellThrough:
+				// The words now wait for a turn of their own, on
+				// this same channel.
+				gated, queued = false, true
 				turn = e.nextTurn()
+				e.mu.Lock()
+				e.waiting++
+				e.mu.Unlock()
 			}
 			continue
 		}
@@ -206,7 +232,7 @@ func (e *remoteEngine) forward(plan turnPlan, events <-chan session.Event) {
 		}
 		if !started {
 			started = true
-			e.started(turn, plan.queued)
+			e.started(turn, queued)
 		}
 		if pending != "" {
 			if !e.emit(Event{Kind: KindSaid, Turn: turn, Text: pending}) {
@@ -316,7 +342,9 @@ func (e *remoteEngine) follow() {
 			if t.Events == nil || (t.Covered != nil && t.Covered()) {
 				continue
 			}
-			e.pumpTurn(turnPlan{turn: e.nextTurn(), said: strings.TrimSpace(t.Said)}, t.Events)
+			// Another window's turn is announced when it is queued, so it
+			// counts as waiting until its first event.
+			e.pumpTurn(turnPlan{turn: e.nextTurn(), said: strings.TrimSpace(t.Said), queued: true}, t.Events)
 		}
 	}
 }
@@ -400,6 +428,11 @@ func (e *remoteEngine) Submit(ctx context.Context, text, mode string) error {
 			return e.submitTurn(ctx, text)
 		}
 		tail, err := e.agent.Steer(text)
+		if errors.Is(err, session.ErrNothingToSteer) {
+			// The turn ended, or the one queued has not started yet:
+			// the words go as a message of their own.
+			return e.followUp(text)
+		}
 		if err != nil {
 			return err
 		}
@@ -449,10 +482,11 @@ func (e *remoteEngine) submitTurn(ctx context.Context, text string) error {
 	return nil
 }
 
+// currentTurn is the turn running now, which a steer's words belong to.
 func (e *remoteEngine) currentTurn() uint64 {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.turn
+	return e.live
 }
 
 func (e *remoteEngine) emitSaid(text string) error {

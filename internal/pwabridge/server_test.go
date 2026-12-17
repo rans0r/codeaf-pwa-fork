@@ -447,9 +447,11 @@ func TestAStopCallsOffASendStillWaiting(t *testing.T) {
 	eng := <-b.engines
 	eng.mu.Lock()
 	eng.block = make(chan struct{})
+	eng.entered = make(chan struct{}, 1)
 	eng.mu.Unlock()
 	p.send(Action{Type: ActionSubmit, Ref: "one", Text: "one"})
 	p.send(Action{Type: ActionSubmit, Ref: "two", Text: "two"})
+	<-eng.entered
 	p.send(Action{Type: ActionCancel, Ref: "stop"})
 	p.until(FrameAck)
 	eng.mu.Lock()

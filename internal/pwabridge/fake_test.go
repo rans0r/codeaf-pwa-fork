@@ -15,8 +15,10 @@ type fakeEngine struct {
 	cancels   int
 	takes     int
 	closed    bool
-	// block, when set, holds every Submit until it is closed.
-	block chan struct{}
+	// block, when set, holds every Submit until it is closed, and entered
+	// hears of each Submit that is being held.
+	block   chan struct{}
+	entered chan struct{}
 }
 
 func newFakeEngine() *fakeEngine {
@@ -33,9 +35,12 @@ func (f *fakeEngine) Events() <-chan Event { return f.events }
 
 func (f *fakeEngine) Submit(_ context.Context, text, mode string) error {
 	f.mu.Lock()
-	block := f.block
+	block, entered := f.block, f.entered
 	f.mu.Unlock()
 	if block != nil {
+		if entered != nil {
+			entered <- struct{}{}
+		}
 		<-block
 	}
 	f.mu.Lock()
