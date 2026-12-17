@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -47,6 +48,7 @@ func newBench(t *testing.T, logins ...string) *bench {
 		Registry: b.reg,
 		Static:   site,
 		Logins:   logins,
+		AnyLogin: len(logins) == 0,
 		Log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Version:  "test",
 	}))
@@ -160,7 +162,10 @@ func TestPhoneComingBackGetsOnlyWhatItMissed(t *testing.T) {
 	first := b.dial(t, nil)
 	first.next()
 	first.send(Action{Type: ActionAttach, Repo: b.repo})
-	first.next()
+	snap := first.next()
+	if snap.Snapshot == nil || snap.Snapshot.Epoch == "" {
+		t.Fatalf("first attach answered %+v", snap)
+	}
 	eng := <-b.engines
 	for _, s := range []string{"a", "b", "c"} {
 		eng.emit(Event{Kind: KindText, Text: s})
@@ -170,7 +175,7 @@ func TestPhoneComingBackGetsOnlyWhatItMissed(t *testing.T) {
 
 	again := b.dial(t, nil)
 	again.next()
-	again.send(Action{Type: ActionAttach, Ref: "r", Repo: b.repo, LastSeq: 1})
+	again.send(Action{Type: ActionAttach, Ref: "r", Repo: b.repo, Epoch: snap.Snapshot.Epoch, LastSeq: 1})
 	if ack := again.next(); ack.Type != FrameAck || ack.Ref != "r" {
 		t.Fatalf("reattach answered %+v", ack)
 	}
@@ -318,7 +323,7 @@ func TestRegistryLetsIdleConversationsGo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sub, _ := h.Attach(0)
+	sub, _ := h.Attach(h.Epoch(), 0)
 	reg.reapAt(time.Now().Add(2 * time.Minute))
 	if reg.Open() != 1 {
 		t.Fatal("a watched conversation was let go")
@@ -331,5 +336,102 @@ func TestRegistryLetsIdleConversationsGo(t *testing.T) {
 	}
 	if _, err := reg.Get(context.Background(), repo); err != nil || len(opened) != 2 {
 		t.Fatalf("reopen: %v, opened %d", err, len(opened))
+	}
+}
+
+func TestNoLoginListLetsNobodyIn(t *testing.T) {
+	srv := httptest.NewServer(Handler(ServerConfig{
+		Registry: NewRegistry(RegistryConfig{}),
+		Static:   fstest.MapFS{"index.html": {Data: []byte("app")}},
+		Log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}))
+	defer srv.Close()
+	for _, path := range []string{"/", "/api/repos", "/ws"} {
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+path, nil)
+		req.Header.Set(LoginHeader, "me@example.com")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = res.Body.Close()
+		if res.StatusCode != http.StatusForbidden {
+			t.Errorf("%s: %d", path, res.StatusCode)
+		}
+	}
+}
+
+func TestAnEncodedLoginIsDecodedBeforeChecking(t *testing.T) {
+	b := newBench(t, "zoë@example.com")
+	req, _ := http.NewRequest(http.MethodGet, b.srv.URL+"/api/repos", nil)
+	req.Header.Set(LoginHeader, "=?utf-8?q?zo=C3=AB@example.com?=")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", res.StatusCode)
+	}
+}
+
+func TestActionsReachTheEngineInTheOrderSent(t *testing.T) {
+	b := newBench(t)
+	p := b.dial(t, nil)
+	p.next()
+	p.send(Action{Type: ActionAttach, Repo: b.repo})
+	eng := <-b.engines
+	const n = 20
+	for i := range n {
+		p.send(Action{Type: ActionSubmit, Ref: fmt.Sprint(i), Text: fmt.Sprint(i), Mode: ModeQueue})
+	}
+	for range n {
+		p.until(FrameAck)
+	}
+	eng.mu.Lock()
+	got := append([]string{}, eng.submitted...)
+	eng.mu.Unlock()
+	if len(got) != n {
+		t.Fatalf("engine got %v", got)
+	}
+	for i, s := range got {
+		if s != fmt.Sprintf("queue:%d", i) {
+			t.Fatalf("engine got %v", got)
+		}
+	}
+}
+
+// Moving to another project lets go of the first one's feed: nothing from it
+// arrives after the second one's snapshot.
+func TestAttachingElsewhereLetsGoOfTheOldFeed(t *testing.T) {
+	b := newBench(t)
+	other := t.TempDir()
+	b.reg.cfg.Repos = append(b.reg.cfg.Repos, other)
+	p := b.dial(t, nil)
+	p.next()
+	p.send(Action{Type: ActionAttach, Repo: b.repo})
+	p.until(FrameSnapshot)
+	first := <-b.engines
+	for range 50 {
+		first.emit(Event{Kind: KindText, Text: "old"})
+	}
+	p.send(Action{Type: ActionAttach, Ref: "two", Repo: other})
+	for {
+		f := p.next()
+		if f.Type == FrameSnapshot && f.Ref == "two" {
+			break
+		}
+	}
+	for range 20 {
+		first.emit(Event{Kind: KindText, Text: "old"})
+	}
+	p.send(Action{Type: ActionPing, Ref: "end"})
+	for {
+		f := p.next()
+		if f.Type == FramePong {
+			return
+		}
+		if f.Repo == b.repo {
+			t.Fatalf("the old project's frame arrived after the switch: %+v", f)
+		}
 	}
 }

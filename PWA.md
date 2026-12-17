@@ -7,9 +7,10 @@ conversations. The app lives in
 
 Everything the fork adds is in `internal/pwabridge/`, `cmd/codeaf/pwa.go`,
 `internal/manual/chat/phone-app.md`, this file and `.github/`. The only upstream
-lines it changes are the `case "pwa"` in `cmd/codeaf/main.go` and one entry in
-`cmd/codeaf/beltdoors_test.go`, so a rebase onto a new upstream release touches
-two hunks.
+lines it changes are the `case "pwa"` in `cmd/codeaf/main.go`, one entry in
+`cmd/codeaf/beltdoors_test.go` and one line in
+`internal/wordlaw/relay_manual.golden`, so a rebase onto a new upstream release
+touches three hunks.
 
 ## Running it
 
@@ -25,9 +26,15 @@ tailscale serve --bg http://127.0.0.1:8443
 | `--repo` | a workspace the phone may open, repeatable |
 | `--root` | offer every git repository directly inside this folder, repeatable |
 | `--static` | the app's built `dist` folder; empty serves the bridge alone |
-| `--allow-login` | tailnet logins allowed in, from the `Tailscale-User-Login` header |
+| `--allow-login` | tailnet logins allowed in, from the `Tailscale-User-Login` header; required |
+| `--allow-any-login` | let everyone who reaches the port in instead; only for a port nothing else can reach |
+| `--origin` | another host the app may be opened from, if a proxy rewrites `Host` |
 | `--idle` | let go of a conversation no phone has watched for this long, default 30m |
 | `--log` | `text` or `json` |
+
+Started outside a project with no `--repo` or `--root`, it refuses rather than
+offering your home folder. `/healthz` needs no login and says only that the
+bridge is up and its version.
 
 The bridge opens each workspace through the same engine host a terminal window
 uses, so the phone is one more window on the same conversation. It arrives
@@ -54,7 +61,7 @@ App to bridge:
 
 | type | fields |
 | --- | --- |
-| `session.attach` | `repo`, `last_seq` (0 for a fresh snapshot) |
+| `session.attach` | `repo`, `epoch` and `last_seq` from where the app left off (omit both for a fresh snapshot) |
 | `turn.submit` | `text`, `mode`: `send` (default), `steer` or `queue` |
 | `turn.cancel` | |
 | `question.answer` | `question_id`, `kind`, `key` (one of the question's `options`) |
@@ -67,15 +74,20 @@ Bridge to app:
 | type | fields |
 | --- | --- |
 | `hello` | `version`, `login`, `repos` |
-| `state.snapshot` | `repo`, `snapshot`: `seq`, `title`, `history`, `questions`, `tasks`, `running`, `driving`, `truncated` |
+| `state.snapshot` | `repo`, `snapshot`: `epoch`, `seq`, `title`, `history`, `questions`, `tasks`, `running`, `driving`, `truncated` |
 | `event` | `repo`, `event`: `seq`, `kind`, and the kind's fields |
 | `ack`, `pong` | `ref` |
-| `error` | `code`, `message`; on `resync` or `engine_stopped` the app attaches again with its last seq |
+| `error` | `code`, `message`; on `resync` the app attaches again with its epoch and last seq, on `engine_stopped` it attaches again for a fresh snapshot |
 
 Event kinds: `said`, `text`, `reasoning`, `tool_begin`, `tool_output`,
 `tool_end`, `retrying`, `notice`, `error`, `turn_done`, `title`, `question`,
-`question_closed`, `task`, `driver`. A reattach with a `last_seq` the bridge
-still holds gets an `ack` and the missed events; anything older gets a snapshot.
+`question_closed`, `task`, `driver`. A reattach with the same `epoch` and a
+`last_seq` the bridge still holds gets an `ack` and the missed events; anything
+else gets a snapshot. Seqs count from 1 in each epoch, and a conversation the
+bridge let go of and opened again starts a new one.
+
+Actions from one connection reach the engine one at a time, in the order sent,
+except `turn.cancel`, which goes at once.
 
 ## Upgrading upstream
 

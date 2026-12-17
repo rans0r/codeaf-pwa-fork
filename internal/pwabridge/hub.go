@@ -2,6 +2,8 @@ package pwabridge
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"sync"
 )
@@ -40,6 +42,9 @@ var ErrClosed = errors.New("this conversation's engine has stopped")
 type Hub struct {
 	repo   string
 	engine Engine
+	// epoch names this life of the hub. Seqs restart at 1 in every hub, so a
+	// seq is only worth replaying from inside the epoch that numbered it.
+	epoch string
 
 	mu     sync.Mutex
 	state  *state
@@ -88,11 +93,21 @@ func NewHub(ctx context.Context, repo string, engine Engine) (*Hub, error) {
 	return &Hub{
 		repo:   repo,
 		engine: engine,
+		epoch:  newEpoch(),
 		state:  newState(snap),
 		subs:   map[*Subscription]struct{}{},
 		done:   make(chan struct{}),
 	}, nil
 }
+
+func newEpoch() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+// Epoch names this life of the hub; see [Hub.epoch].
+func (h *Hub) Epoch() string { return h.epoch }
 
 // Repo is the workspace this hub serves.
 func (h *Hub) Repo() string { return h.repo }
@@ -110,11 +125,13 @@ func (h *Hub) Pump() {
 	}
 	h.mu.Lock()
 	h.closed = true
+	// done is closed before the feeds, so a connection whose feed ends can
+	// tell a stopped engine from being dropped for falling behind.
+	close(h.done)
 	for s := range h.subs {
 		s.drop()
 	}
 	h.mu.Unlock()
-	close(h.done)
 }
 
 // publish numbers one event, keeps it, and hands it to every subscriber.
@@ -149,23 +166,24 @@ type Attachment struct {
 	Sub      *Subscription
 }
 
-// Attach subscribes a connection. A lastSeq the ring still covers gets the
-// events after it; zero, a seq from before the ring, or one from a previous
-// life of this hub (larger than anything it has numbered) gets a snapshot.
-func (h *Hub) Attach(lastSeq uint64) (Attachment, error) {
+// Attach subscribes a connection. A lastSeq from this epoch that the ring
+// still covers gets the events after it; anything else (zero, a seq from
+// before the ring, or one from another epoch) gets a snapshot.
+func (h *Hub) Attach(epoch string, lastSeq uint64) (Attachment, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed {
 		return Attachment{}, ErrClosed
 	}
 	sub := &Subscription{hub: h, ch: make(chan Event, subscriberRoom)}
-	if replay, ok := h.since(lastSeq); ok {
+	if replay, ok := h.since(lastSeq); ok && epoch == h.epoch {
 		h.subs[sub] = struct{}{}
 		return Attachment{Replay: replay, Sub: sub}, nil
 	}
 	// The snapshot is copied under the lock that numbers events, so it is
 	// exactly the conversation at h.seq.
 	snap := h.state.copy(h.seq)
+	snap.Epoch = h.epoch
 	h.subs[sub] = struct{}{}
 	return Attachment{Snapshot: &snap, Sub: sub}, nil
 }

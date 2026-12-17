@@ -184,7 +184,7 @@ func TestAdapterSnapshotIsTheTranscript(t *testing.T) {
 		{Role: "tool", Tool: "bash", Hint: "ls", CallID: "c1"},
 	}
 	_, h := openOver(t, agent)
-	att, err := h.Attach(0)
+	att, err := h.Attach(h.Epoch(), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestAdapterSnapshotIsTheTranscript(t *testing.T) {
 func TestAdapterStreamsATurnThePhoneStarted(t *testing.T) {
 	agent := newWireAgent()
 	eng, h := openOver(t, agent)
-	att, _ := h.Attach(0)
+	att, _ := h.Attach(h.Epoch(), 0)
 
 	if err := eng.Submit(context.Background(), "run the tests", ModeSend); err != nil {
 		t.Fatal(err)
@@ -230,7 +230,7 @@ func TestAdapterStreamsATurnThePhoneStarted(t *testing.T) {
 	}
 
 	// A phone attaching now sees the folded turn.
-	late, _ := h.Attach(0)
+	late, _ := h.Attach(h.Epoch(), 0)
 	if n := len(late.Snapshot.History); n != 3 || late.Snapshot.Running {
 		t.Fatalf("late snapshot = %+v", late.Snapshot)
 	}
@@ -239,7 +239,7 @@ func TestAdapterStreamsATurnThePhoneStarted(t *testing.T) {
 func TestAdapterQueuesASecondMessageBehindTheRunningTurn(t *testing.T) {
 	agent := newWireAgent()
 	eng, h := openOver(t, agent)
-	att, _ := h.Attach(0)
+	att, _ := h.Attach(h.Epoch(), 0)
 	if err := eng.Submit(context.Background(), "first", ModeSend); err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +266,7 @@ func TestAdapterQueuesASecondMessageBehindTheRunningTurn(t *testing.T) {
 func TestAdapterAnswersAndInterrupts(t *testing.T) {
 	agent := newWireAgent()
 	eng, h := openOver(t, agent)
-	att, _ := h.Attach(0)
+	att, _ := h.Attach(h.Epoch(), 0)
 
 	agent.questions <- session.Event{Kind: session.EventQuestion, Question: &session.Question{
 		ID: 9, Kind: session.QuestionConsent, Head: "run rm -rf build?", Reason: "cleaning up",
@@ -302,7 +302,7 @@ func TestAdapterAnswersAndInterrupts(t *testing.T) {
 func TestAdapterClosingEndsTheFeed(t *testing.T) {
 	agent := newWireAgent()
 	eng, h := openOver(t, agent)
-	att, _ := h.Attach(0)
+	att, _ := h.Attach(h.Epoch(), 0)
 	_ = eng.Close()
 	select {
 	case <-h.Done():
@@ -310,5 +310,48 @@ func TestAdapterClosingEndsTheFeed(t *testing.T) {
 		t.Fatal("hub never saw the engine close")
 	}
 	for range att.Sub.Events() {
+	}
+}
+
+// bareEngine is a remoteEngine with no client, for the parts that only
+// forward streams.
+func bareEngine(t *testing.T) *remoteEngine {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	return &remoteEngine{out: make(chan Event, eventRoom), ctx: ctx, cancel: cancel, pumped: map[<-chan session.Event]bool{}}
+}
+
+// A turn that reaches the bridge twice, as the running turn does when the
+// bridge opens in the middle of it, is drawn once.
+func TestAdapterForwardsATurnStreamOnce(t *testing.T) {
+	e := bareEngine(t)
+	ch := make(chan session.Event, 4)
+	e.pumpTurn(1, "", ch)
+	e.pumpTurn(2, "", ch)
+	ch <- session.Event{Kind: session.EventTextDelta, Text: "a"}
+	ch <- session.Event{Kind: session.EventTextDelta, Text: "b"}
+	ch <- session.Event{Kind: session.EventTurnDone}
+	close(ch)
+	got := kinds(until(t, e.out, KindTurnDone))
+	if len(got) != 3 {
+		t.Fatalf("got %v", got)
+	}
+	select {
+	case ev := <-e.out:
+		t.Fatalf("a second copy arrived: %+v", ev)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+// A follow-up the engine turned away at once still shows the message.
+func TestAdapterShowsAMessageWhoseTurnClosedEmpty(t *testing.T) {
+	e := bareEngine(t)
+	ch := make(chan session.Event)
+	close(ch)
+	e.pumpTurn(1, "and then this", ch)
+	got := until(t, e.out, KindSaid)
+	if got[0].Text != "and then this" {
+		t.Fatalf("got %+v", got)
 	}
 }

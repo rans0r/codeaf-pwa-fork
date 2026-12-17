@@ -34,7 +34,10 @@ type Action struct {
 	Ref string `json:"ref,omitempty"`
 
 	// session.attach
-	Repo    string `json:"repo,omitempty"`
+	Repo string `json:"repo,omitempty"`
+	// Epoch and LastSeq are where the app left off: the snapshot's epoch and
+	// the last seq it folded. A replay is sent only within the same epoch.
+	Epoch   string `json:"epoch,omitempty"`
 	LastSeq uint64 `json:"last_seq,omitempty"`
 
 	// turn.submit
@@ -123,6 +126,9 @@ type Repo struct {
 // Snapshot is a whole conversation, for a first attach or a reattach whose
 // last_seq fell out of the ring.
 type Snapshot struct {
+	// Epoch names the life of the bridge's view of this repo. Seqs count
+	// from 1 in each epoch.
+	Epoch     string     `json:"epoch,omitempty"`
 	Seq       uint64     `json:"seq"`
 	Title     string     `json:"title,omitempty"`
 	History   []Entry    `json:"history"`

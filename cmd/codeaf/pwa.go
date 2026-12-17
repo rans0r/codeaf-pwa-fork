@@ -43,10 +43,12 @@ func runPWA(args []string) error {
 	static := flags.String("static", "", "folder holding the built phone app (codeaf-pwa-ui's dist); empty serves the bridge alone")
 	idle := flags.Duration("idle", 30*time.Minute, "let go of a conversation no phone has looked at for this long; 0 keeps it")
 	format := flags.String("log", "text", "log format: text or json")
-	var repos, roots, logins listFlag
+	anyLogin := flags.Bool("allow-any-login", false, "let in every request that reaches the port, with or without a tailnet login; only for a port nothing else can reach")
+	var repos, roots, logins, origins listFlag
 	flags.Var(&repos, "repo", "a workspace the phone may open (repeatable); the default is the git repository you are in")
 	flags.Var(&roots, "root", "a folder whose git repositories the phone may open (repeatable)")
-	flags.Var(&logins, "allow-login", "a tailnet login allowed in, such as you@example.com (repeatable); empty lets anyone who reaches the port in")
+	flags.Var(&logins, "allow-login", "a tailnet login allowed in, such as you@example.com (repeatable); required unless --allow-any-login")
+	flags.Var(&origins, "origin", "another host the app may be opened from, for a proxy that rewrites Host (repeatable)")
 	if err := parseCommandFlags(flags, args); err != nil {
 		return err
 	}
@@ -56,8 +58,14 @@ func runPWA(args []string) error {
 	if err := loopbackOnly(*listen); err != nil {
 		return wrongCall(err.Error())
 	}
+	if len(logins) == 0 && !*anyLogin {
+		return wrongCall("codeaf pwa needs --allow-login with your tailnet login, so only you can drive this machine from a phone")
+	}
 	if len(repos) == 0 && len(roots) == 0 {
-		here, _ := v3Workspace(v3LaunchDir(), "")
+		here, nowhere := v3Workspace(v3LaunchDir(), "")
+		if nowhere {
+			return wrongCall("codeaf pwa was started outside any project; name one with --repo or a folder of them with --root")
+		}
 		repos = append(repos, here)
 	}
 
@@ -75,7 +83,19 @@ func runPWA(args []string) error {
 	})
 	defer reg.Close()
 
-	cfg := pwabridge.ServerConfig{Registry: reg, Logins: logins, Log: log, Version: resolvedVersion()}
+	// Every phone's socket lives under base, so a shutdown closes them
+	// cleanly instead of leaving them to the process's exit.
+	base, closeSockets := context.WithCancel(context.Background())
+	defer closeSockets()
+	cfg := pwabridge.ServerConfig{
+		Registry: reg,
+		Logins:   logins,
+		AnyLogin: *anyLogin,
+		Origins:  origins,
+		Base:     base,
+		Log:      log,
+		Version:  resolvedVersion(),
+	}
 	if *static != "" {
 		info, err := os.Stat(*static)
 		if err != nil || !info.IsDir() {
@@ -83,8 +103,8 @@ func runPWA(args []string) error {
 		}
 		cfg.Static = os.DirFS(*static)
 	}
-	if len(logins) == 0 {
-		log.Warn("no --allow-login given: anyone who can reach this port is let in")
+	if *anyLogin {
+		log.Warn("--allow-any-login: anyone who can reach this port is let in")
 	}
 
 	srv := &http.Server{
@@ -92,6 +112,7 @@ func runPWA(args []string) error {
 		Handler:           pwabridge.Handler(cfg),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	srv.RegisterOnShutdown(closeSockets)
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
 		return err

@@ -42,7 +42,7 @@ func next(t *testing.T, ch <-chan Event) Event {
 func TestFirstAttachGetsSnapshotThenNumberedEvents(t *testing.T) {
 	h, eng := startHub(t, Snapshot{Title: "hello", History: []Entry{{Role: "user", Text: "hi"}}})
 
-	att, err := h.Attach(0)
+	att, err := h.Attach(h.Epoch(), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestFirstAttachGetsSnapshotThenNumberedEvents(t *testing.T) {
 
 func TestReattachReplaysOnlyWhatWasMissed(t *testing.T) {
 	h, eng := startHub(t)
-	first, _ := h.Attach(0)
+	first, _ := h.Attach(h.Epoch(), 0)
 	for _, s := range []string{"a", "b", "c"} {
 		eng.emit(Event{Kind: KindText, Text: s})
 	}
@@ -70,7 +70,7 @@ func TestReattachReplaysOnlyWhatWasMissed(t *testing.T) {
 	next(t, first.Sub.Events())
 	first.Sub.Close()
 
-	again, err := h.Attach(1)
+	again, err := h.Attach(h.Epoch(), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestReattachReplaysOnlyWhatWasMissed(t *testing.T) {
 		t.Fatalf("replay = %+v", again.Replay)
 	}
 
-	current, _ := h.Attach(3)
+	current, _ := h.Attach(h.Epoch(), 3)
 	if current.Snapshot != nil || len(current.Replay) != 0 {
 		t.Fatalf("an up-to-date phone got %+v", current)
 	}
@@ -89,31 +89,56 @@ func TestReattachReplaysOnlyWhatWasMissed(t *testing.T) {
 
 func TestSeqTheRingForgotOrNeverSawGetsSnapshot(t *testing.T) {
 	h, eng := startHub(t)
-	sub, _ := h.Attach(0)
+	sub, _ := h.Attach(h.Epoch(), 0)
 	for range RingSize + 10 {
 		eng.emit(Event{Kind: KindText, Text: "x"})
 	}
 	for range RingSize + 10 {
 		next(t, sub.Sub.Events())
 	}
-	old, _ := h.Attach(5)
+	old, _ := h.Attach(h.Epoch(), 5)
 	if old.Snapshot == nil || old.Snapshot.Seq != RingSize+10 {
 		t.Fatalf("evicted seq: %+v", old)
 	}
-	future, _ := h.Attach(99999)
+	future, _ := h.Attach(h.Epoch(), 99999)
 	if future.Snapshot == nil {
 		t.Fatal("a seq from another life of the hub replayed")
 	}
-	edge, _ := h.Attach(10)
+	edge, _ := h.Attach(h.Epoch(), 10)
 	if edge.Snapshot != nil || len(edge.Replay) != RingSize {
 		t.Fatalf("oldest covered seq: snapshot=%v replay=%d", edge.Snapshot != nil, len(edge.Replay))
+	}
+	if old.Snapshot.Epoch != h.Epoch() {
+		t.Fatalf("snapshot epoch %q, hub epoch %q", old.Snapshot.Epoch, h.Epoch())
+	}
+}
+
+// A hub that was reaped and opened again numbers from 1. A phone still
+// holding a seq from the old one must not have the new one's events folded
+// onto its old state.
+func TestSeqFromAnotherEpochGetsSnapshot(t *testing.T) {
+	h, eng := startHub(t)
+	sub, _ := h.Attach(h.Epoch(), 0)
+	for range 5 {
+		eng.emit(Event{Kind: KindText, Text: "x"})
+	}
+	for range 5 {
+		next(t, sub.Sub.Events())
+	}
+	other, _ := h.Attach("an-older-epoch", 2)
+	if other.Snapshot == nil {
+		t.Fatal("a seq from another epoch was replayed")
+	}
+	none, _ := h.Attach("", 2)
+	if none.Snapshot == nil {
+		t.Fatal("a seq with no epoch was replayed")
 	}
 }
 
 func TestEveryConnectionSeesEveryEvent(t *testing.T) {
 	h, eng := startHub(t)
-	a, _ := h.Attach(0)
-	b, _ := h.Attach(0)
+	a, _ := h.Attach(h.Epoch(), 0)
+	b, _ := h.Attach(h.Epoch(), 0)
 	if h.Watchers() != 2 {
 		t.Fatalf("watchers = %d", h.Watchers())
 	}
@@ -125,8 +150,8 @@ func TestEveryConnectionSeesEveryEvent(t *testing.T) {
 
 func TestSlowConnectionIsDroppedNotWaitedOn(t *testing.T) {
 	h, eng := startHub(t)
-	slow, _ := h.Attach(0)
-	fast, _ := h.Attach(0)
+	slow, _ := h.Attach(h.Epoch(), 0)
+	fast, _ := h.Attach(h.Epoch(), 0)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -154,13 +179,13 @@ func TestEngineStoppingClosesFeedsAndRefusesAttach(t *testing.T) {
 	eng := newFakeEngine()
 	h, _ := NewHub(context.Background(), "/repo", eng)
 	go h.Pump()
-	a, _ := h.Attach(0)
+	a, _ := h.Attach(h.Epoch(), 0)
 	_ = eng.Close()
 	<-h.Done()
 	if _, ok := <-a.Sub.Events(); ok {
 		t.Fatal("feed still open")
 	}
-	if _, err := h.Attach(0); !errors.Is(err, ErrClosed) {
+	if _, err := h.Attach(h.Epoch(), 0); !errors.Is(err, ErrClosed) {
 		t.Fatalf("attach after stop: %v", err)
 	}
 }

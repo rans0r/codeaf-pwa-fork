@@ -28,6 +28,8 @@ const (
 	outRoom = 256
 	// actionTimeout bounds one action against the engine.
 	actionTimeout = 30 * time.Second
+	// actionRoom is how many actions may wait for the one before them.
+	actionRoom = 32
 )
 
 type conn struct {
@@ -39,15 +41,22 @@ type conn struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	out    chan Frame
+	acts   chan Action
 
 	mu  sync.Mutex
 	hub *Hub
 	sub *Subscription
+
+	// feed orders the frames of the attached workspace. It is held while
+	// one is queued, and gen counts attachments, so a feed that was let go
+	// can never queue a frame after the next attachment's first.
+	feed sync.Mutex
+	gen  uint64
 }
 
 func serveConn(ctx context.Context, ws *websocket.Conn, reg *Registry, log *slog.Logger, login string) {
 	ctx, cancel := context.WithCancel(ctx)
-	c := &conn{ws: ws, reg: reg, log: log, login: login, ctx: ctx, cancel: cancel, out: make(chan Frame, outRoom)}
+	c := &conn{ws: ws, reg: reg, log: log, login: login, ctx: ctx, cancel: cancel, out: make(chan Frame, outRoom), acts: make(chan Action, actionRoom)}
 	ws.SetReadLimit(readLimit)
 	defer c.close()
 
@@ -55,6 +64,9 @@ func serveConn(ctx context.Context, ws *websocket.Conn, reg *Registry, log *slog
 	wg.Add(2)
 	guard.Go("pwabridge.writer", func() { defer wg.Done(); c.write() })
 	guard.Go("pwabridge.keepalive", func() { defer wg.Done(); c.keepalive() })
+	// The worker is not waited for: an action already on its way to the
+	// engine finishes even after the phone has gone.
+	guard.Go("pwabridge.actions", c.work)
 
 	c.send(Frame{Type: FrameHello, Version: ProtocolVersion, Login: login, Repos: reg.List()})
 	c.read()
@@ -152,37 +164,70 @@ func (c *conn) read() {
 	}
 }
 
+// handle answers what can be answered at once and queues the rest. Actions
+// run one at a time and in the order they came, off the read loop, so a
+// submit that waits on the engine never stops a cancel from arriving.
 func (c *conn) handle(a Action) {
 	switch a.Type {
 	case ActionPing:
 		c.send(Frame{Type: FramePong, Ref: a.Ref})
 		return
-	case ActionAttach:
-		c.attach(a)
-		return
-	}
-	hub := c.attached()
-	if hub == nil {
-		c.send(Frame{Type: FrameError, Ref: a.Ref, Code: CodeNotAttached, Message: "open a project first"})
-		return
-	}
-	// Actions run off the read loop: a submit that waits on the engine must
-	// not stop the phone's cancel from arriving.
-	guard.Go("pwabridge.action", func() {
-		ctx, done := context.WithTimeout(c.ctx, actionTimeout)
-		defer done()
-		err := c.act(ctx, hub.Engine(), a)
-		if err != nil {
-			c.log.Info("action refused", "type", a.Type, "repo", hub.Repo(), "err", err)
-			code := CodeFailed
-			if errors.Is(err, errBadAction) {
-				code = CodeBadRequest
-			}
-			c.send(Frame{Type: FrameError, Ref: a.Ref, Repo: hub.Repo(), Code: code, Message: err.Error()})
+	case ActionCancel:
+		// Stopping a turn jumps the queue: it is most wanted when the
+		// action before it is stuck.
+		hub := c.attached()
+		if hub == nil {
+			c.send(Frame{Type: FrameError, Ref: a.Ref, Code: CodeNotAttached, Message: "open a project first"})
 			return
 		}
-		c.send(Frame{Type: FrameAck, Ref: a.Ref, Repo: hub.Repo()})
-	})
+		guard.Go("pwabridge.cancel", func() { c.run(hub, a) })
+		return
+	}
+	select {
+	case c.acts <- a:
+	default:
+		c.send(Frame{Type: FrameError, Ref: a.Ref, Code: CodeFailed, Message: "too many actions are waiting; try again"})
+	}
+}
+
+// work runs queued actions in order until the phone goes.
+func (c *conn) work() {
+	for {
+		select {
+		case <-c.ctx.Done():
+			return
+		case a := <-c.acts:
+			if a.Type == ActionAttach {
+				c.attach(a)
+				continue
+			}
+			hub := c.attached()
+			if hub == nil {
+				c.send(Frame{Type: FrameError, Ref: a.Ref, Code: CodeNotAttached, Message: "open a project first"})
+				continue
+			}
+			c.run(hub, a)
+		}
+	}
+}
+
+// run carries one action to the engine and answers it. The engine is not
+// asked under the connection's context: a phone that locks right after
+// pressing send must not cancel the turn it just started.
+func (c *conn) run(hub *Hub, a Action) {
+	ctx, done := context.WithTimeout(context.Background(), actionTimeout)
+	defer done()
+	err := c.act(ctx, hub.Engine(), a)
+	if err != nil {
+		c.log.Info("action refused", "type", a.Type, "repo", hub.Repo(), "err", err)
+		code := CodeFailed
+		if errors.Is(err, errBadAction) {
+			code = CodeBadRequest
+		}
+		c.send(Frame{Type: FrameError, Ref: a.Ref, Repo: hub.Repo(), Code: code, Message: err.Error()})
+		return
+	}
+	c.send(Frame{Type: FrameAck, Ref: a.Ref, Repo: hub.Repo()})
 }
 
 var errBadAction = errors.New("unknown action")
@@ -224,10 +269,13 @@ func (c *conn) attached() *Hub {
 }
 
 func (c *conn) detach() {
+	c.feed.Lock()
+	c.gen++
 	c.mu.Lock()
 	sub := c.sub
 	c.hub, c.sub = nil, nil
 	c.mu.Unlock()
+	c.feed.Unlock()
 	if sub != nil {
 		sub.Close()
 	}
@@ -246,17 +294,22 @@ func (c *conn) attach(a Action) {
 		c.send(Frame{Type: FrameError, Ref: a.Ref, Repo: a.Repo, Code: code, Message: err.Error()})
 		return
 	}
-	c.detach()
-	att, err := hub.Attach(a.LastSeq)
+	att, err := hub.Attach(a.Epoch, a.LastSeq)
 	if err != nil {
+		c.detach()
 		c.send(Frame{Type: FrameError, Ref: a.Ref, Repo: hub.Repo(), Code: CodeStopped, Message: err.Error()})
 		return
 	}
+
+	// The swap and the first frames happen under feed, so nothing from the
+	// feed being let go can land after them.
+	c.feed.Lock()
+	c.gen++
+	gen := c.gen
 	c.mu.Lock()
+	old := c.sub
 	c.hub, c.sub = hub, att.Sub
 	c.mu.Unlock()
-	c.log.Info("phone attached", "login", c.login, "repo", hub.Repo(), "last_seq", a.LastSeq, "snapshot", att.Snapshot != nil, "replayed", len(att.Replay))
-
 	if att.Snapshot != nil {
 		c.send(Frame{Type: FrameSnapshot, Ref: a.Ref, Repo: hub.Repo(), Snapshot: att.Snapshot})
 	} else {
@@ -265,27 +318,43 @@ func (c *conn) attach(a Action) {
 			c.send(Frame{Type: FrameEvent, Repo: hub.Repo(), Event: &att.Replay[i]})
 		}
 	}
-	guard.Go("pwabridge.forward", func() { c.forward(hub, att.Sub) })
+	c.feed.Unlock()
+	if old != nil {
+		old.Close()
+	}
+	c.log.Info("phone attached", "login", c.login, "repo", hub.Repo(), "last_seq", a.LastSeq, "snapshot", att.Snapshot != nil, "replayed", len(att.Replay))
+	guard.Go("pwabridge.forward", func() { c.forward(hub, att.Sub, gen) })
+}
+
+// sendFeed queues a frame of attachment gen, unless the phone has since
+// attached elsewhere or let go.
+func (c *conn) sendFeed(gen uint64, f Frame) (current, sent bool) {
+	c.feed.Lock()
+	defer c.feed.Unlock()
+	if c.gen != gen {
+		return false, false
+	}
+	return true, c.send(f)
 }
 
 // forward copies one subscription to the phone until it ends.
-func (c *conn) forward(hub *Hub, sub *Subscription) {
+func (c *conn) forward(hub *Hub, sub *Subscription, gen uint64) {
 	for ev := range sub.Events() {
 		e := ev
-		if !c.send(Frame{Type: FrameEvent, Repo: hub.Repo(), Event: &e}) {
+		if current, sent := c.sendFeed(gen, Frame{Type: FrameEvent, Repo: hub.Repo(), Event: &e}); !current || !sent {
 			return
 		}
 	}
-	c.mu.Lock()
-	current := c.sub == sub
-	if current {
-		c.hub, c.sub = nil, nil
-	}
-	c.mu.Unlock()
-	if !current {
+	c.feed.Lock()
+	defer c.feed.Unlock()
+	if c.gen != gen {
 		// The phone moved to another workspace; this feed was let go.
 		return
 	}
+	c.gen++
+	c.mu.Lock()
+	c.hub, c.sub = nil, nil
+	c.mu.Unlock()
 	if isDone(hub) {
 		c.send(Frame{Type: FrameError, Repo: hub.Repo(), Code: CodeStopped, Message: ErrClosed.Error()})
 		return

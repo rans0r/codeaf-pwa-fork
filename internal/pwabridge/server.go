@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io/fs"
 	"log/slog"
+	"mime"
 	"net/http"
 	"path"
 	"slices"
@@ -25,9 +26,19 @@ type ServerConfig struct {
 	// Static is the built app (the codeaf-pwa-ui dist folder). Nil serves the
 	// API alone.
 	Static fs.FS
-	// Logins are the tailnet logins allowed in. Empty lets any request in,
-	// which is only safe when nothing but you can reach the port.
-	Logins  []string
+	// Logins are the tailnet logins allowed in. With none, nobody is,
+	// unless AnyLogin says otherwise.
+	Logins []string
+	// AnyLogin lets every request in, with or without a tailnet login. It
+	// is only safe when nothing but you can reach the port.
+	AnyLogin bool
+	// Origins are extra hosts a page may open the WebSocket from, for a
+	// proxy that does not keep the Host the phone asked for. The bridge's
+	// own host is always allowed.
+	Origins []string
+	// Base is the context every WebSocket lives under. Cancelling it, as a
+	// shutdown does, closes them all.
+	Base    context.Context
 	Log     *slog.Logger
 	Version string
 }
@@ -38,47 +49,69 @@ func Handler(cfg ServerConfig) http.Handler {
 	if log == nil {
 		log = slog.Default()
 	}
+	base := cfg.Base
+	if base == nil {
+		base = context.Background()
+	}
+	gate := func(next http.Handler) http.Handler { return allow(cfg, log, next) }
 	mux := http.NewServeMux()
+	// Health answers without a login, for a probe on the workstation, so it
+	// says no more than that the bridge is up.
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, map[string]any{"ok": true, "version": cfg.Version, "open": cfg.Registry.Open()})
+		writeJSON(w, map[string]any{"ok": true, "version": cfg.Version})
 	})
-	mux.Handle("GET /api/repos", allow(cfg.Logins, log, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	mux.Handle("GET /api/repos", gate(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, cfg.Registry.List())
 	})))
-	mux.Handle("GET /ws", allow(cfg.Logins, log, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("GET /ws", gate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Accept's own check refuses a browser whose Origin is not this
-		// host, so a page on another site cannot drive the bridge with
-		// the phone's tailnet identity.
-		ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionContextTakeover})
+		// host or one of Origins, so a page on another site cannot drive
+		// the bridge with the phone's tailnet identity.
+		ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+			CompressionMode: websocket.CompressionContextTakeover,
+			OriginPatterns:  cfg.Origins,
+		})
 		if err != nil {
 			log.Info("websocket refused", "err", err)
 			return
 		}
-		login := r.Header.Get(LoginHeader)
+		login := loginOf(r)
 		log.Info("phone connected", "login", login, "remote", r.RemoteAddr)
-		serveConn(context.WithoutCancel(r.Context()), ws, cfg.Registry, log, login)
+		serveConn(base, ws, cfg.Registry, log, login)
 		log.Info("phone disconnected", "login", login)
 	})))
 	if cfg.Static != nil {
-		mux.Handle("GET /", allow(cfg.Logins, log, static(cfg.Static)))
+		mux.Handle("GET /", gate(static(cfg.Static)))
 	}
 	return headers(mux)
 }
 
-// allow lets a request through when its tailnet login is on the list.
-func allow(logins []string, log *slog.Logger, next http.Handler) http.Handler {
-	if len(logins) == 0 {
+// allow lets a request through when its tailnet login is on the list, or
+// when the bridge was told to let anyone in.
+func allow(cfg ServerConfig, log *slog.Logger, next http.Handler) http.Handler {
+	if cfg.AnyLogin {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		login := r.Header.Get(LoginHeader)
-		if login == "" || !slices.Contains(logins, login) {
+		login := loginOf(r)
+		if login == "" || !slices.Contains(cfg.Logins, login) {
 			log.Warn("login refused", "login", login, "path", r.URL.Path)
 			http.Error(w, "this tailnet login is not allowed here", http.StatusForbidden)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// loginOf is the request's tailnet login. Tailscale encodes a login that is
+// not plain ASCII as an RFC 2047 word, so it is decoded before comparing.
+func loginOf(r *http.Request) string {
+	raw := r.Header.Get(LoginHeader)
+	words := new(mime.WordDecoder)
+	if login, err := words.DecodeHeader(raw); err == nil {
+		return login
+	}
+	return raw
 }
 
 // headers sets what every response carries.

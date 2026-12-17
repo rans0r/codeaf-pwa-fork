@@ -33,6 +33,12 @@ type remoteEngine struct {
 	turn    uint64
 	running bool
 	closed  bool
+	// sending makes two phones pressing send at once take turns, so both
+	// cannot find the conversation idle and start a turn each.
+	sending sync.Mutex
+	// pumped is every turn stream already being forwarded, so a turn that
+	// reaches the bridge by two roads is drawn once.
+	pumped map[<-chan session.Event]bool
 }
 
 // eventRoom is how many events may wait for the hub's pump.
@@ -48,6 +54,7 @@ func OpenRemote(client *remote.Client) (Engine, error) {
 		out:    make(chan Event, eventRoom),
 		ctx:    ctx,
 		cancel: cancel,
+		pumped: map[<-chan session.Event]bool{},
 	}
 
 	// The lanes are opened BEFORE the transcript is read, so nothing that
@@ -122,6 +129,9 @@ func (e *remoteEngine) emit(ev Event) bool {
 // the turn's first event arrives, so a queued message appears where its turn
 // starts and not in the middle of the one before it.
 func (e *remoteEngine) pumpTurn(turn uint64, said string, events <-chan session.Event) {
+	if !e.claim(events) {
+		return
+	}
 	e.spawn("pwabridge.turn", func() {
 		pending := said
 		for {
@@ -130,6 +140,11 @@ func (e *remoteEngine) pumpTurn(turn uint64, said string, events <-chan session.
 				return
 			case ev, ok := <-events:
 				if !ok {
+					// A follow-up the engine turned away still shows
+					// what was sent.
+					if pending != "" {
+						e.emit(Event{Kind: KindSaid, Turn: turn, Text: pending})
+					}
 					return
 				}
 				if pending != "" {
@@ -152,6 +167,17 @@ func (e *remoteEngine) pumpTurn(turn uint64, said string, events <-chan session.
 			}
 		}
 	})
+}
+
+// claim marks a turn stream as forwarded, and says whether it was not yet.
+func (e *remoteEngine) claim(events <-chan session.Event) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if events == nil || e.pumped[events] {
+		return false
+	}
+	e.pumped[events] = true
+	return true
 }
 
 // pumpLane forwards a standing lane: questions, tasks or the title.
@@ -188,7 +214,17 @@ func (e *remoteEngine) follow() {
 			if !ok {
 				return
 			}
-			if t.Events == nil {
+			if t.Replay {
+				// The link dropped and came back. A turn that was
+				// running may have ended unseen, so this view is closed
+				// and the next attach opens a fresh one.
+				e.emit(Event{Kind: KindNotice, Text: "reconnected to the engine; reloading"})
+				guard.Go("pwabridge.close", func() { _ = e.Close() })
+				return
+			}
+			// A turn the transcript read at open already covers, or one
+			// already being forwarded, is not drawn again.
+			if t.Events == nil || (t.Covered != nil && t.Covered()) {
 				continue
 			}
 			e.setRunning(true)
@@ -268,6 +304,8 @@ func (e *remoteEngine) Submit(ctx context.Context, text, mode string) error {
 	if text == "" {
 		return errors.New("there is nothing to send")
 	}
+	e.sending.Lock()
+	defer e.sending.Unlock()
 	if !e.client.Driver().Yours {
 		if err := e.client.Take(); err != nil {
 			return err
@@ -282,10 +320,14 @@ func (e *remoteEngine) Submit(ctx context.Context, text, mode string) error {
 		if err != nil {
 			return err
 		}
-		// The running turn is already being forwarded; this is the same
-		// tail, so it is drained rather than drawn twice.
-		e.spawn("pwabridge.steer", func() { drain(e.ctx, tail) })
-		return e.emitSaid(text)
+		if err := e.emitSaid(text); err != nil {
+			return err
+		}
+		// The tail is the running turn's. It is usually forwarded
+		// already, and then this does nothing; reading it twice would
+		// split its events between two readers.
+		e.pumpTurn(e.currentTurn(), "", tail)
+		return nil
 	case ModeQueue:
 		if !e.isRunning() {
 			return e.submitTurn(ctx, text)
@@ -325,10 +367,14 @@ func (e *remoteEngine) submitTurn(ctx context.Context, text string) error {
 	return nil
 }
 
-func (e *remoteEngine) emitSaid(text string) error {
+func (e *remoteEngine) currentTurn() uint64 {
 	e.mu.Lock()
-	turn := e.turn
-	e.mu.Unlock()
+	defer e.mu.Unlock()
+	return e.turn
+}
+
+func (e *remoteEngine) emitSaid(text string) error {
+	turn := e.currentTurn()
 	if !e.emit(Event{Kind: KindSaid, Turn: turn, Text: text}) {
 		return ErrClosed
 	}
@@ -376,20 +422,6 @@ func (e *remoteEngine) Close() error {
 	return e.client.Close()
 }
 
-// drain reads a channel to its end so its sender is never stuck.
-func drain(ctx context.Context, events <-chan session.Event) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case _, ok := <-events:
-			if !ok {
-				return
-			}
-		}
-	}
-}
-
 // ── translation ─────────────────────────────────────────────────────────────
 
 // turnEvent is one event of a turn on the wire. Questions, tasks and the
@@ -403,11 +435,11 @@ func turnEvent(ev session.Event) (Event, bool) {
 	case session.EventToolBegin:
 		return Event{Kind: KindToolBegin, Tool: ev.Tool, Hint: ev.Hint, CallID: ev.CallID, Args: argsOf(ev)}, true
 	case session.EventToolOutput:
-		return Event{Kind: KindToolOutput, CallID: ev.CallID, Text: ev.Text}, ev.Text != ""
+		return Event{Kind: KindToolOutput, CallID: ev.CallID, Text: clip(ev.Text)}, ev.Text != ""
 	case session.EventToolEnd:
-		return Event{Kind: KindToolEnd, Tool: ev.Tool, Hint: ev.Hint, CallID: ev.CallID, Args: argsOf(ev), Output: ev.Output, Exit: ev.Exit}, true
+		return Event{Kind: KindToolEnd, Tool: ev.Tool, Hint: ev.Hint, CallID: ev.CallID, Args: argsOf(ev), Output: clip(ev.Output), Exit: ev.Exit}, true
 	case session.EventToolFailed:
-		return Event{Kind: KindToolEnd, Tool: ev.Tool, Hint: ev.Hint, CallID: ev.CallID, Args: argsOf(ev), Output: ev.Output, Exit: ev.Exit, Failed: true}, true
+		return Event{Kind: KindToolEnd, Tool: ev.Tool, Hint: ev.Hint, CallID: ev.CallID, Args: argsOf(ev), Output: clip(ev.Output), Exit: ev.Exit, Failed: true}, true
 	case session.EventRetrying:
 		return Event{Kind: KindRetrying, Text: ev.Text}, true
 	case session.EventNotice, session.EventRowNews:

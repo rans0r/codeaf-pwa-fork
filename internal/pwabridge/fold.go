@@ -135,19 +135,23 @@ func (st *state) call(id string) int {
 }
 
 // dropAttempt removes what the failed attempt streamed: every assistant,
-// reasoning and tool row since the last thing a person said.
+// reasoning and tool row since the last thing a person said. Notices and
+// errors in between stay, since they say why it was tried again.
 func (st *state) dropAttempt() {
 	h := st.snap.History
-	cut := len(h)
-	for cut > 0 {
-		switch h[cut-1].Role {
+	start := len(h)
+	for start > 0 && h[start-1].Role != "user" {
+		start--
+	}
+	kept := h[:start]
+	for _, e := range h[start:] {
+		switch e.Role {
 		case "assistant", "reasoning", "tool":
-			cut--
 			continue
 		}
-		break
+		kept = append(kept, e)
 	}
-	st.snap.History = h[:cut]
+	st.snap.History = kept
 	st.open = -1
 }
 
