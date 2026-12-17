@@ -327,8 +327,8 @@ func bareEngine(t *testing.T) *remoteEngine {
 func TestAdapterForwardsATurnStreamOnce(t *testing.T) {
 	e := bareEngine(t)
 	ch := make(chan session.Event, 4)
-	e.pumpTurn(1, "", ch)
-	e.pumpTurn(2, "", ch)
+	e.pumpTurn(turnPlan{turn: 1}, ch)
+	e.pumpTurn(turnPlan{turn: 2}, ch)
 	ch <- session.Event{Kind: session.EventTextDelta, Text: "a"}
 	ch <- session.Event{Kind: session.EventTextDelta, Text: "b"}
 	ch <- session.Event{Kind: session.EventTurnDone}
@@ -349,9 +349,56 @@ func TestAdapterShowsAMessageWhoseTurnClosedEmpty(t *testing.T) {
 	e := bareEngine(t)
 	ch := make(chan session.Event)
 	close(ch)
-	e.pumpTurn(1, "and then this", ch)
+	e.pumpTurn(turnPlan{turn: 1, said: "and then this", queued: true}, ch)
 	got := until(t, e.out, KindSaid)
 	if got[0].Text != "and then this" {
 		t.Fatalf("got %+v", got)
+	}
+}
+
+// A steer's tail repeats the running turn, which is forwarded already. Only
+// the turn its words fall through into is new.
+func TestAdapterForwardsOnlyTheTurnASteerFallsInto(t *testing.T) {
+	e := bareEngine(t)
+	e.turn = 1
+	tail := make(chan session.Event, 8)
+	e.pumpTurn(turnPlan{steered: true}, tail)
+	tail <- session.Event{Kind: session.EventTextDelta, Text: "the running turn"}
+	tail <- session.Event{Kind: session.EventTurnDone}
+	tail <- session.Event{Kind: session.EventSteerFellThrough}
+	tail <- session.Event{Kind: session.EventTextDelta, Text: "the steer's own answer"}
+	tail <- session.Event{Kind: session.EventTurnDone}
+	got := until(t, e.out, KindTurnDone)
+	if len(got) != 2 || got[0].Text != "the steer's own answer" || got[0].Turn != 2 {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+// A follow-up queued behind a turn keeps the conversation busy after the
+// turn before it ends, so the next send queues too rather than being drawn
+// as a turn of its own.
+func TestAdapterStaysBusyThroughAQueuedFollowUp(t *testing.T) {
+	e := bareEngine(t)
+	first := make(chan session.Event, 4)
+	turn := e.nextTurn()
+	e.started(turn, false)
+	e.pumpTurn(turnPlan{turn: turn}, first)
+	second := make(chan session.Event, 4)
+	e.pumpTurn(turnPlan{turn: e.nextTurn(), said: "second", queued: true}, second)
+
+	first <- session.Event{Kind: session.EventTurnDone}
+	until(t, e.out, KindTurnDone)
+	if !e.isRunning() {
+		t.Fatal("idle while a follow-up waits")
+	}
+	second <- session.Event{Kind: session.EventTextDelta, Text: "on it"}
+	until(t, e.out, KindText)
+	if !e.isRunning() {
+		t.Fatal("idle while the follow-up runs")
+	}
+	second <- session.Event{Kind: session.EventTurnDone}
+	until(t, e.out, KindTurnDone)
+	if e.isRunning() {
+		t.Fatal("busy after the last turn ended")
 	}
 }

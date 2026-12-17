@@ -32,6 +32,10 @@ tailscale serve --bg http://127.0.0.1:8443
 | `--idle` | let go of a conversation no phone has watched for this long, default 30m |
 | `--log` | `text` or `json` |
 
+The login header is trusted because the bridge listens on loopback and
+`tailscale serve` is the only thing in front of it. Anyone with a shell on the
+same machine can reach loopback too, so this assumes a machine only you use.
+
 Started outside a project with no `--repo` or `--root`, it refuses rather than
 offering your home folder. `/healthz` needs no login and says only that the
 bridge is up and its version.
@@ -87,7 +91,8 @@ else gets a snapshot. Seqs count from 1 in each epoch, and a conversation the
 bridge let go of and opened again starts a new one.
 
 Actions from one connection reach the engine one at a time, in the order sent,
-except `turn.cancel`, which goes at once.
+except `turn.cancel`, which goes at once. A send still waiting when stop is
+pressed is answered with an error and not sent.
 
 ## Upgrading upstream
 

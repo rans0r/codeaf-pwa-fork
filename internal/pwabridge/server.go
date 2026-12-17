@@ -94,7 +94,7 @@ func allow(cfg ServerConfig, log *slog.Logger, next http.Handler) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		login := loginOf(r)
-		if login == "" || !slices.Contains(cfg.Logins, login) {
+		if login == "" || !slices.ContainsFunc(cfg.Logins, func(l string) bool { return strings.EqualFold(l, login) }) {
 			log.Warn("login refused", "login", login, "path", r.URL.Path)
 			http.Error(w, "this tailnet login is not allowed here", http.StatusForbidden)
 			return

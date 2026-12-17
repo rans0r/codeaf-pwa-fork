@@ -33,6 +33,10 @@ type remoteEngine struct {
 	turn    uint64
 	running bool
 	closed  bool
+	// live is the newest turn that has started, and waiting counts
+	// follow-ups queued behind it that have not.
+	live    uint64
+	waiting int
 	// sending makes two phones pressing send at once take turns, so both
 	// cannot find the conversation idle and start a turn each.
 	sending sync.Mutex
@@ -80,7 +84,8 @@ func OpenRemote(client *remote.Client) (Engine, error) {
 
 	if live != nil {
 		e.turn++
-		e.pumpTurn(e.turn, "", live)
+		e.live = e.turn
+		e.pumpTurn(turnPlan{turn: e.turn}, live)
 	}
 	e.pumpLane("pwabridge.questions", questions)
 	e.pumpLane("pwabridge.tasks", tasks)
@@ -125,48 +130,132 @@ func (e *remoteEngine) emit(ev Event) bool {
 	}
 }
 
-// pumpTurn forwards one turn's events. said, when not empty, is emitted when
-// the turn's first event arrives, so a queued message appears where its turn
-// starts and not in the middle of the one before it.
-func (e *remoteEngine) pumpTurn(turn uint64, said string, events <-chan session.Event) {
+// turnPlan says how one turn stream is forwarded.
+type turnPlan struct {
+	turn uint64
+	// said, when not empty, is emitted when the turn's first event arrives,
+	// so a queued message appears where its turn starts and not in the
+	// middle of the one before it.
+	said string
+	// queued is a follow-up waiting behind the running turn: the
+	// conversation counts as busy until it starts or is turned away.
+	queued bool
+	// steered is a steer's tail. It repeats the running turn, which is
+	// forwarded already, until the words fall through into a turn of their
+	// own; only that turn is forwarded, under a new number.
+	steered bool
+}
+
+// pumpTurn forwards one turn's events.
+func (e *remoteEngine) pumpTurn(plan turnPlan, events <-chan session.Event) {
 	if !e.claim(events) {
 		return
 	}
+	if plan.queued {
+		e.mu.Lock()
+		e.waiting++
+		e.mu.Unlock()
+	}
 	e.spawn("pwabridge.turn", func() {
-		pending := said
-		for {
-			select {
-			case <-e.ctx.Done():
-				return
-			case ev, ok := <-events:
-				if !ok {
-					// A follow-up the engine turned away still shows
-					// what was sent.
-					if pending != "" {
-						e.emit(Event{Kind: KindSaid, Turn: turn, Text: pending})
-					}
-					return
-				}
-				if pending != "" {
-					if !e.emit(Event{Kind: KindSaid, Turn: turn, Text: pending}) {
-						return
-					}
-					pending = ""
-				}
-				out, keep := turnEvent(ev)
-				if !keep {
-					continue
-				}
-				out.Turn = turn
-				if out.Kind == KindTurnDone || out.Kind == KindError {
-					e.setRunning(false)
-				}
-				if !e.emit(out) {
-					return
-				}
-			}
-		}
+		defer e.release(events)
+		e.forward(plan, events)
 	})
+}
+
+func (e *remoteEngine) forward(plan turnPlan, events <-chan session.Event) {
+	turn, pending, started := plan.turn, plan.said, false
+	gated := plan.steered
+	finish := func() {
+		if !started {
+			if plan.queued {
+				e.mu.Lock()
+				e.waiting--
+				e.mu.Unlock()
+			}
+			return
+		}
+		e.ended(turn)
+	}
+	for {
+		var ev session.Event
+		var ok bool
+		select {
+		case <-e.ctx.Done():
+			return
+		case ev, ok = <-events:
+		}
+		if !ok {
+			// A follow-up the engine turned away still shows what was
+			// sent.
+			if pending != "" && !gated {
+				e.emit(Event{Kind: KindSaid, Turn: turn, Text: pending})
+			}
+			finish()
+			return
+		}
+		if gated {
+			if ev.Kind == session.EventSteerFellThrough {
+				gated = false
+				turn = e.nextTurn()
+			}
+			continue
+		}
+		if e.agent != nil && e.agent.ReplayCovers(ev) {
+			// The transcript read at open already holds this.
+			continue
+		}
+		if !started {
+			started = true
+			e.started(turn, plan.queued)
+		}
+		if pending != "" {
+			if !e.emit(Event{Kind: KindSaid, Turn: turn, Text: pending}) {
+				return
+			}
+			pending = ""
+		}
+		out, keep := turnEvent(ev)
+		if !keep {
+			continue
+		}
+		out.Turn = turn
+		if out.Kind == KindTurnDone || out.Kind == KindError {
+			e.ended(turn)
+		}
+		if !e.emit(out) {
+			return
+		}
+	}
+}
+
+// started marks turn as the one running now.
+func (e *remoteEngine) started(turn uint64, queued bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if queued {
+		e.waiting--
+	}
+	if turn >= e.live {
+		e.live = turn
+		e.running = true
+	}
+}
+
+// ended marks a turn over. Only the newest turn's end makes the
+// conversation idle: an older one ending says nothing about the one after.
+func (e *remoteEngine) ended(turn uint64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if turn >= e.live {
+		e.running = false
+	}
+}
+
+// release forgets a stream whose pump has finished.
+func (e *remoteEngine) release(events <-chan session.Event) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	delete(e.pumped, events)
 }
 
 // claim marks a turn stream as forwarded, and says whether it was not yet.
@@ -227,8 +316,7 @@ func (e *remoteEngine) follow() {
 			if t.Events == nil || (t.Covered != nil && t.Covered()) {
 				continue
 			}
-			e.setRunning(true)
-			e.pumpTurn(e.nextTurn(), strings.TrimSpace(t.Said), t.Events)
+			e.pumpTurn(turnPlan{turn: e.nextTurn(), said: strings.TrimSpace(t.Said)}, t.Events)
 		}
 	}
 }
@@ -285,16 +373,11 @@ func (e *remoteEngine) nextTurn() uint64 {
 	return e.turn
 }
 
-func (e *remoteEngine) setRunning(on bool) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.running = on
-}
-
+// isRunning says whether a message now would land in or behind a turn.
 func (e *remoteEngine) isRunning() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.running
+	return e.running || e.waiting > 0
 }
 
 // Submit sends a person's message. Pressing send on the phone is asking for
@@ -323,29 +406,19 @@ func (e *remoteEngine) Submit(ctx context.Context, text, mode string) error {
 		if err := e.emitSaid(text); err != nil {
 			return err
 		}
-		// The tail is the running turn's. It is usually forwarded
-		// already, and then this does nothing; reading it twice would
-		// split its events between two readers.
-		e.pumpTurn(e.currentTurn(), "", tail)
+		// The tail is a second view of the running turn, which is
+		// forwarded already; only a turn the words fall through into is
+		// new.
+		e.pumpTurn(turnPlan{steered: true}, tail)
 		return nil
 	case ModeQueue:
 		if !e.isRunning() {
 			return e.submitTurn(ctx, text)
 		}
-		events, err := e.agent.FollowUp(text)
-		if err != nil {
-			return err
-		}
-		e.pumpTurn(e.nextTurn(), text, events)
-		return nil
+		return e.followUp(text)
 	case "", ModeSend:
 		if e.isRunning() {
-			events, err := e.agent.FollowUp(text)
-			if err != nil {
-				return err
-			}
-			e.pumpTurn(e.nextTurn(), text, events)
-			return nil
+			return e.followUp(text)
 		}
 		return e.submitTurn(ctx, text)
 	default:
@@ -353,17 +426,26 @@ func (e *remoteEngine) Submit(ctx context.Context, text, mode string) error {
 	}
 }
 
+func (e *remoteEngine) followUp(text string) error {
+	events, err := e.agent.FollowUp(text)
+	if err != nil {
+		return err
+	}
+	e.pumpTurn(turnPlan{turn: e.nextTurn(), said: text, queued: true}, events)
+	return nil
+}
+
 func (e *remoteEngine) submitTurn(ctx context.Context, text string) error {
 	events, err := e.agent.Submit(ctx, text)
 	if err != nil {
 		return err
 	}
-	e.setRunning(true)
 	turn := e.nextTurn()
+	e.started(turn, false)
 	if !e.emit(Event{Kind: KindSaid, Turn: turn, Text: text}) {
 		return ErrClosed
 	}
-	e.pumpTurn(turn, "", events)
+	e.pumpTurn(turnPlan{turn: turn}, events)
 	return nil
 }
 

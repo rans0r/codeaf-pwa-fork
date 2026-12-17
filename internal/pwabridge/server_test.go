@@ -435,3 +435,38 @@ func TestAttachingElsewhereLetsGoOfTheOldFeed(t *testing.T) {
 		}
 	}
 }
+
+// A stop pressed while a send waits behind another action means that send is
+// not carried out.
+func TestAStopCallsOffASendStillWaiting(t *testing.T) {
+	b := newBench(t)
+	p := b.dial(t, nil)
+	p.next()
+	p.send(Action{Type: ActionAttach, Repo: b.repo})
+	p.until(FrameSnapshot)
+	eng := <-b.engines
+	eng.mu.Lock()
+	eng.block = make(chan struct{})
+	eng.mu.Unlock()
+	p.send(Action{Type: ActionSubmit, Ref: "one", Text: "one"})
+	p.send(Action{Type: ActionSubmit, Ref: "two", Text: "two"})
+	p.send(Action{Type: ActionCancel, Ref: "stop"})
+	p.until(FrameAck)
+	eng.mu.Lock()
+	close(eng.block)
+	eng.mu.Unlock()
+	for {
+		f := p.next()
+		if f.Ref == "two" {
+			if f.Type != FrameError {
+				t.Fatalf("the waiting send was carried out: %+v", f)
+			}
+			break
+		}
+	}
+	eng.mu.Lock()
+	defer eng.mu.Unlock()
+	if len(eng.submitted) != 1 || eng.cancels < 2 {
+		t.Fatalf("submitted %v, cancels %d", eng.submitted, eng.cancels)
+	}
+}

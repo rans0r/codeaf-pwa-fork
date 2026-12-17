@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -41,7 +42,14 @@ type conn struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	out    chan Frame
-	acts   chan Action
+	acts   chan queuedAction
+	// worked is closed when the worker has finished, queued actions
+	// included.
+	worked chan struct{}
+	// cancels counts stop presses. A send queued before the latest one is
+	// not carried out, and cancelling says whether one is on its way.
+	cancels    atomic.Uint64
+	cancelling atomic.Bool
 
 	mu  sync.Mutex
 	hub *Hub
@@ -56,7 +64,7 @@ type conn struct {
 
 func serveConn(ctx context.Context, ws *websocket.Conn, reg *Registry, log *slog.Logger, login string) {
 	ctx, cancel := context.WithCancel(ctx)
-	c := &conn{ws: ws, reg: reg, log: log, login: login, ctx: ctx, cancel: cancel, out: make(chan Frame, outRoom), acts: make(chan Action, actionRoom)}
+	c := &conn{ws: ws, reg: reg, log: log, login: login, ctx: ctx, cancel: cancel, out: make(chan Frame, outRoom), acts: make(chan queuedAction, actionRoom), worked: make(chan struct{})}
 	ws.SetReadLimit(readLimit)
 	defer c.close()
 
@@ -64,8 +72,8 @@ func serveConn(ctx context.Context, ws *websocket.Conn, reg *Registry, log *slog
 	wg.Add(2)
 	guard.Go("pwabridge.writer", func() { defer wg.Done(); c.write() })
 	guard.Go("pwabridge.keepalive", func() { defer wg.Done(); c.keepalive() })
-	// The worker is not waited for: an action already on its way to the
-	// engine finishes even after the phone has gone.
+	// The worker is waited for in close, not here: what the phone sent
+	// before it went still reaches the engine.
 	guard.Go("pwabridge.actions", c.work)
 
 	c.send(Frame{Type: FrameHello, Version: ProtocolVersion, Login: login, Repos: reg.List()})
@@ -76,6 +84,7 @@ func serveConn(ctx context.Context, ws *websocket.Conn, reg *Registry, log *slog
 
 func (c *conn) close() {
 	c.cancel()
+	<-c.worked
 	c.detach()
 	_ = c.ws.Close(websocket.StatusNormalClosure, "")
 }
@@ -174,40 +183,92 @@ func (c *conn) handle(a Action) {
 		return
 	case ActionCancel:
 		// Stopping a turn jumps the queue: it is most wanted when the
-		// action before it is stuck.
+		// action before it is stuck. Sends queued before it are not
+		// carried out.
+		c.cancels.Add(1)
 		hub := c.attached()
 		if hub == nil {
 			c.send(Frame{Type: FrameError, Ref: a.Ref, Code: CodeNotAttached, Message: "open a project first"})
 			return
 		}
-		guard.Go("pwabridge.cancel", func() { c.run(hub, a) })
+		if !c.cancelling.CompareAndSwap(false, true) {
+			// One stop is already on its way; this press is the same.
+			c.send(Frame{Type: FrameAck, Ref: a.Ref, Repo: hub.Repo()})
+			return
+		}
+		guard.Go("pwabridge.cancel", func() {
+			defer c.cancelling.Store(false)
+			c.run(hub, a)
+		})
 		return
 	}
 	select {
-	case c.acts <- a:
+	case c.acts <- queuedAction{Action: a, cancels: c.cancels.Load()}:
 	default:
 		c.send(Frame{Type: FrameError, Ref: a.Ref, Code: CodeFailed, Message: "too many actions are waiting; try again"})
 	}
 }
 
-// work runs queued actions in order until the phone goes.
+// queuedAction is an action and how many stops had been pressed when it
+// arrived.
+type queuedAction struct {
+	Action
+	cancels uint64
+}
+
+// work runs queued actions in order until the phone goes, then carries out
+// the sends and answers it had already made.
 func (c *conn) work() {
+	defer close(c.worked)
 	for {
 		select {
 		case <-c.ctx.Done():
+			c.drainActions()
 			return
-		case a := <-c.acts:
-			if a.Type == ActionAttach {
-				c.attach(a)
-				continue
-			}
-			hub := c.attached()
-			if hub == nil {
-				c.send(Frame{Type: FrameError, Ref: a.Ref, Code: CodeNotAttached, Message: "open a project first"})
-				continue
-			}
-			c.run(hub, a)
+		case q := <-c.acts:
+			c.one(q)
 		}
+	}
+}
+
+func (c *conn) drainActions() {
+	for {
+		select {
+		case q := <-c.acts:
+			switch q.Type {
+			case ActionSubmit, ActionAnswer, ActionApproval:
+				c.one(q)
+			}
+		default:
+			return
+		}
+	}
+}
+
+func (c *conn) one(q queuedAction) {
+	a := q.Action
+	if a.Type == ActionAttach {
+		if c.ctx.Err() == nil {
+			c.attach(a)
+		}
+		return
+	}
+	hub := c.attached()
+	if hub == nil {
+		c.send(Frame{Type: FrameError, Ref: a.Ref, Code: CodeNotAttached, Message: "open a project first"})
+		return
+	}
+	if a.Type == ActionSubmit && c.cancels.Load() != q.cancels {
+		c.send(Frame{Type: FrameError, Ref: a.Ref, Repo: hub.Repo(), Code: CodeFailed, Message: "stopped before it was sent"})
+		return
+	}
+	c.run(hub, a)
+	if a.Type == ActionSubmit && c.cancels.Load() != q.cancels {
+		// Stop was pressed while this send was on its way, so it may
+		// have reached an engine with nothing yet to stop.
+		ctx, done := context.WithTimeout(context.Background(), actionTimeout)
+		_ = hub.Engine().Interrupt(ctx)
+		done()
 	}
 }
 

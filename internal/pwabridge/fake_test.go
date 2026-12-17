@@ -15,6 +15,8 @@ type fakeEngine struct {
 	cancels   int
 	takes     int
 	closed    bool
+	// block, when set, holds every Submit until it is closed.
+	block chan struct{}
 }
 
 func newFakeEngine() *fakeEngine {
@@ -30,6 +32,12 @@ func (f *fakeEngine) State(context.Context) (Snapshot, error) {
 func (f *fakeEngine) Events() <-chan Event { return f.events }
 
 func (f *fakeEngine) Submit(_ context.Context, text, mode string) error {
+	f.mu.Lock()
+	block := f.block
+	f.mu.Unlock()
+	if block != nil {
+		<-block
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.submitted = append(f.submitted, mode+":"+text)
