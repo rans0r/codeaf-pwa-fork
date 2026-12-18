@@ -6,7 +6,7 @@ conversations. The app lives in
 [rans0r/codeaf-pwa-ui](https://github.com/rans0r/codeaf-pwa-ui).
 
 Everything the fork adds is in `internal/pwabridge/`, `cmd/codeaf/pwa.go`,
-`internal/manual/chat/phone-app.md`, this file and `.github/`. The only upstream
+`contrib/pwa/`, `internal/manual/chat/phone-app.md`, this file and `.github/`. The only upstream
 lines it changes are the `case "pwa"` in `cmd/codeaf/main.go`, one entry in
 `cmd/codeaf/beltdoors_test.go` and one line in
 `internal/wordlaw/relay_manual.golden`, so a rebase onto a new upstream release
@@ -43,6 +43,47 @@ bridge is up and its version.
 The bridge opens each workspace through the same engine host a terminal window
 uses, so the phone is one more window on the same conversation. It arrives
 without taking the keyboard and takes it when a message is sent from it.
+
+## Running it as a service
+
+`contrib/pwa/install.sh` builds codeaf from this checkout, optionally builds
+the app, and writes a systemd user unit that restarts the bridge if it stops.
+It needs Go, and Node 22 with corepack when it builds the app.
+
+```sh
+git clone https://github.com/rans0r/codeaf-pwa-ui ~/codeaf-pwa-ui
+contrib/pwa/install.sh --allow-login you@example.com --root ~/code \
+  --ui ~/codeaf-pwa-ui --enable
+sudo loginctl enable-linger "$USER"
+tailscale serve --bg http://127.0.0.1:8443
+```
+
+What each step does:
+
+1. The script installs `codeaf` into `~/.local/bin` (`--bin` to change it,
+   `--no-build` to keep the one there) and builds the app's `dist` when given
+   `--ui` (`--static` serves a `dist` built elsewhere).
+2. It writes `~/.config/systemd/user/codeaf-pwa.service` from
+   `contrib/pwa/codeaf-pwa.service`, with `Restart=on-failure`, and
+   `~/.config/codeaf-pwa/env`, readable only by you. The env file matters only
+   on a machine where codeaf has no saved key: put `OPENROUTER_API_KEY=...`
+   there. An existing env file is never replaced.
+3. `--enable` reloads systemd, enables the service and restarts it. Without it
+   the script prints the commands. `--dry-run` prints the unit and changes
+   nothing.
+4. `loginctl enable-linger` keeps your user services running while you are
+   logged out and starts them at boot.
+5. `tailscale serve` puts the tailnet's HTTPS name in front of the loopback
+   port. It needs MagicDNS and HTTPS certificates turned on in the tailnet's
+   admin console.
+
+Then `curl -s http://127.0.0.1:8443/healthz` should answer, and the app opens
+at `https://<machine>.<tailnet>.ts.net`. On the phone, add it to the home
+screen from the browser's share or menu button.
+
+Logs: `journalctl --user -u codeaf-pwa -f` (`--log json` in the unit's
+`ExecStart` for structured lines). After pulling a new version of either repo,
+run the script again with the same flags; it rebuilds and restarts.
 
 ## Layout
 
@@ -129,11 +170,24 @@ also stops a `task.start` still queued behind it.
 
 ## Upgrading upstream
 
+The fork is upstream's release tag plus the `pwa-bridge` commits on top. To
+move to a new release:
+
 ```sh
+git remote add upstream https://github.com/Agent-Field/codeaf  # once
 git fetch upstream --tags
-git rebase --onto vX.Y.Z vOLD pwa-bridge
+git switch pwa-bridge && git switch -c upgrade-vX.Y.Z
+git rebase --onto vX.Y.Z vOLD
 go test -race ./internal/pwabridge/... && ./scripts/laws.sh
+contrib/pwa/install_test.sh
 ```
 
+`vOLD` is the release the branch sits on now:
+`git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-*' pwa-bridge`.
+Conflicts should only be the three upstream hunks named at the
+top of this file. Open the upgrade as a pull request into `pwa-bridge` so CI
+runs, merge it, then run `contrib/pwa/install.sh` again on the machine.
+
 When upstream changes `internal/remote` or `internal/session`, `adapter.go` is
-the file to fix.
+the file to fix. If the protocol changes, update `testdata/fold.json` here and
+copy it byte for byte to codeaf-pwa-ui's `src/lib/testdata/fold.json`.
