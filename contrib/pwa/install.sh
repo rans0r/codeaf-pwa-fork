@@ -2,6 +2,7 @@
 # Install `codeaf pwa` as a systemd user service on the machine you code on.
 # Run it from a checkout of this fork; see PWA.md, "Running it as a service".
 set -euo pipefail
+unset CDPATH
 
 usage() {
   cat <<'USAGE'
@@ -25,6 +26,8 @@ The app:
 Options:
   --origin HOST        another host the app may be opened from (repeatable)
   --listen ADDR        loopback address, default 127.0.0.1:8443
+  --log FORMAT         text (default) or json, for structured journal lines
+  --idle DURATION      let go of a conversation no phone watched this long
   --bin DIR            where codeaf is installed, default ~/.local/bin
   --no-build           use the codeaf already in --bin instead of building it
   --enable             reload systemd and start (or restart) the service
@@ -38,23 +41,32 @@ die() {
   exit 2
 }
 
-# A value lands inside a double-quoted ExecStart word: systemd reads % as a
-# specifier, so it is doubled, and a quote, backslash or newline is refused
-# rather than escaped.
-word() {
+# A value lands inside a double-quoted word in the unit. systemd reads % as a
+# specifier and $ as a variable, so both are doubled; a quote, backslash or
+# newline is refused rather than escaped.
+quoted() {
   case "$1" in
     *'"'* | *\\* | *$'\n'*) die "a quote, backslash or newline can't go in the unit: $1" ;;
   esac
-  printf '"%s"' "${1//%/%%}"
+  local v="${1//%/%%}"
+  printf '"%s"' "${v//\$/\$\$}"
+}
+
+# codeaf pwa splits its repeatable flags on commas.
+listed() {
+  case "$2" in *,*) die "$1 can't hold a comma: $2" ;; esac
 }
 
 need_value() {
   [ "$#" -ge 2 ] && [ -n "$2" ] || die "$1 needs a value"
+  case "$2" in --*) die "$1 needs a value, not $2" ;; esac
 }
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 bin="${HOME}/.local/bin"
 listen=""
+log=""
+idle=""
 ui=""
 static=""
 build=1
@@ -66,15 +78,18 @@ origins=()
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --allow-login) need_value "$@"; logins+=("$2"); shift 2 ;;
+    --allow-login) need_value "$@"; listed "$@"; logins+=("$2"); shift 2 ;;
     --root | --repo)
       need_value "$@"
+      listed "$@"
       [ -d "$2" ] || die "$1 $2 is not a folder"
       places+=("$1" "$(cd "$2" && pwd)")
       shift 2
       ;;
-    --origin) need_value "$@"; origins+=("$2"); shift 2 ;;
+    --origin) need_value "$@"; listed "$@"; origins+=("$2"); shift 2 ;;
     --listen) need_value "$@"; listen="$2"; shift 2 ;;
+    --log) need_value "$@"; log="$2"; shift 2 ;;
+    --idle) need_value "$@"; idle="$2"; shift 2 ;;
     --ui) need_value "$@"; ui="$2"; shift 2 ;;
     --static) need_value "$@"; static="$2"; shift 2 ;;
     --bin) need_value "$@"; bin="$2"; shift 2 ;;
@@ -102,24 +117,37 @@ fi
 case "$bin" in /*) ;; *) bin="$(pwd)/$bin" ;; esac
 codeaf="$bin/codeaf"
 
-exec_line="$(word "$codeaf") pwa"
-[ -z "$listen" ] || exec_line+=" --listen $(word "$listen")"
-[ -z "$static" ] || exec_line+=" --static $(word "$static")"
-for login in "${logins[@]}"; do exec_line+=" --allow-login $(word "$login")"; done
-for origin in "${origins[@]+"${origins[@]}"}"; do exec_line+=" --origin $(word "$origin")"; done
+exec_line="$(quoted "$codeaf") pwa"
+[ -z "$listen" ] || exec_line+=" --listen $(quoted "$listen")"
+[ -z "$log" ] || exec_line+=" --log $(quoted "$log")"
+[ -z "$idle" ] || exec_line+=" --idle $(quoted "$idle")"
+[ -z "$static" ] || exec_line+=" --static $(quoted "$static")"
+for login in "${logins[@]}"; do exec_line+=" --allow-login $(quoted "$login")"; done
+for origin in "${origins[@]+"${origins[@]}"}"; do exec_line+=" --origin $(quoted "$origin")"; done
 i=0
 while [ "$i" -lt "${#places[@]}" ]; do
-  exec_line+=" ${places[$i]} $(word "${places[$((i + 1))]}")"
+  exec_line+=" ${places[$i]} $(quoted "${places[$((i + 1))]}")"
   i=$((i + 2))
 done
 
-path_line="$bin:/usr/local/bin:/usr/bin:/bin"
-case "$path_line" in *%* | *$'\n'*) die "--bin can't hold % or a newline" ;; esac
+# A user service does not read your shell profile, so it gets this shell's
+# PATH (absolute folders only) with --bin first: the engine runs your tools.
+path_line="$bin"
+IFS=: read -r -a path_dirs <<<"${PATH:-/usr/local/bin:/usr/bin:/bin}"
+for dir in "${path_dirs[@]+"${path_dirs[@]}"}"; do
+  case "$dir" in
+    /*) ;;
+    *) continue ;;
+  esac
+  case ":$path_line:" in *":$dir:"*) continue ;; esac
+  path_line+=":$dir"
+done
+path_value="$(quoted "PATH=$path_line")"
 
 unit="$(
   while IFS= read -r line; do
     case "$line" in
-      'Environment=PATH=@PATH@') printf 'Environment=PATH=%s\n' "$path_line" ;;
+      'Environment=PATH=@PATH@') printf 'Environment=%s\n' "$path_value" ;;
       'ExecStart=@EXEC@') printf 'ExecStart=%s\n' "$exec_line" ;;
       *) printf '%s\n' "$line" ;;
     esac
@@ -148,9 +176,15 @@ fi
 
 config="${XDG_CONFIG_HOME:-$HOME/.config}"
 units="$config/systemd/user"
+service="$units/codeaf-pwa.service"
 mkdir -p "$units" "$config/codeaf-pwa"
-printf '%s\n' "$unit" >"$units/codeaf-pwa.service"
-printf 'Wrote %s\n' "$units/codeaf-pwa.service"
+# A unit someone edited by hand is kept beside the new one, not lost.
+if [ -f "$service" ] && [ "$(cat "$service")" != "$unit" ]; then
+  cp "$service" "$service.bak"
+  printf 'Kept the previous unit as %s\n' "$service.bak"
+fi
+printf '%s\n' "$unit" >"$service"
+printf 'Wrote %s\n' "$service"
 
 env_file="$config/codeaf-pwa/env"
 if [ ! -e "$env_file" ]; then
@@ -178,6 +212,7 @@ Next:
   systemctl --user daemon-reload && systemctl --user enable --now codeaf-pwa
                                    (or run this again with --enable)
   sudo loginctl enable-linger "${USER:-$(id -un)}"   keep it running while you are logged out
+  sudo tailscale set --operator="${USER:-$(id -un)}"   once, so serve runs without sudo
   tailscale serve --bg http://${listen:-127.0.0.1:8443}
   curl -s http://${listen:-127.0.0.1:8443}/healthz
 Then open https://<this machine>.<your tailnet>.ts.net on your phone and add it
