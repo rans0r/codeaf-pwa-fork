@@ -45,6 +45,17 @@ jobs:
           version: v2.14.0
           args: -c .github/golangci-pwa.yml ./internal/pwabridge/...
 
+  service:
+    name: service
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: shellcheck
+        run: shellcheck contrib/pwa/install.sh contrib/pwa/install_test.sh
+      - name: install script
+        run: contrib/pwa/install_test.sh
+
   laws:
     name: upstream laws
     runs-on: ubuntu-latest

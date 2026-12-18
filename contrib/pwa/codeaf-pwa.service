@@ -1,0 +1,24 @@
+# The phone bridge as a systemd user service. install.sh fills in the two
+# @...@ lines and writes the result to ~/.config/systemd/user/; see PWA.md.
+[Unit]
+Description=codeaf phone bridge (codeaf pwa)
+Documentation=https://github.com/rans0r/codeaf-pwa-fork/blob/pwa-bridge/PWA.md
+
+[Service]
+Type=simple
+# A user service does not read your shell's profile, so the engine's tools
+# (git, your compilers) are found through this PATH, which install.sh takes
+# from the shell it ran in. A PATH= line in the env file below replaces it.
+Environment=PATH=@PATH@
+# Optional: OPENROUTER_API_KEY=... for a machine where codeaf has no saved key.
+EnvironmentFile=-%E/codeaf-pwa/env
+WorkingDirectory=%h
+ExecStart=@EXEC@
+Restart=on-failure
+# Exit 2 is a bad flag: restarting would only repeat it.
+RestartPreventExitStatus=2
+RestartSec=5s
+TimeoutStopSec=15s
+
+[Install]
+WantedBy=default.target
