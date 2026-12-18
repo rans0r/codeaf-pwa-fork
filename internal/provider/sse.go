@@ -137,6 +137,17 @@ func (d *sseDecoder) next() ([]byte, error) {
 			// The separator is "\n\n": this line opens with a newline and the
 			// message so far ended with one. Everything before that first
 			// newline is the message; the rest of the buffer is the next one.
+			// A blank line with no message before it dispatches nothing (the
+			// SSE spec's empty data buffer). Kept, it would open the next
+			// message and hide its "data: " prefix, which is how every chunk
+			// after the first went missing from an endpoint that ends each
+			// message with "\n\n\n" (NEAR AI Cloud).
+			if line[0] == '\n' && len(d.message) == 0 {
+				if err != nil {
+					return nil, err
+				}
+				continue
+			}
 			if line[0] == '\n' && len(d.message) > 0 && d.message[len(d.message)-1] == '\n' {
 				payload, delivered, done := parseSSEMessage(d.message[:len(d.message)-1])
 				d.message = d.message[:0]

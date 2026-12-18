@@ -264,3 +264,24 @@ func TestKeepaliveCommentsReachTheAliveSeam(t *testing.T) {
 		t.Fatalf("alive calls = %d, want one per comment line", alive)
 	}
 }
+
+// Extra blank lines between messages dispatch nothing (the SSE spec's blank
+// line with an empty data buffer), and NEAR AI Cloud sends exactly that: every
+// message ends "\n\n\n". Read as part of the next message, the stray newline
+// hid its "data: " prefix, so every chunk after the first and the [DONE] were
+// dropped and each turn ended as a cut.
+func TestSSEDecoderSkipsExtraBlankLinesBetweenMessages(t *testing.T) {
+	stream := strings.ReplaceAll(dataEvent("one", "hello")+dataEvent("two", " world")+"data: [DONE]\n\n", "\n\n", "\n\n\n")
+
+	decoder := newSSEDecoder(strings.NewReader(stream))
+	chunks, err := drain(decoder.Decode)
+	if !errors.Is(err, io.EOF) {
+		t.Fatalf("the stream ended with %v, want io.EOF", err)
+	}
+	if len(chunks) != 2 || chunks[1].ID != "two" {
+		t.Fatalf("decoded %+v, want both chunks", chunks)
+	}
+	if !decoder.done {
+		t.Fatal("the [DONE] after a blank line was not seen")
+	}
+}
