@@ -70,10 +70,11 @@ grep -q '# edited' "$service" && fail "the edit is still in the new unit"
 
 # systemd's own check of the written unit, where systemd is installed.
 if command -v systemd-analyze >/dev/null; then
-  # It exits 0 on some warnings, such as a bad Environment= line, so any
-  # output at all fails.
+  # It exits 0 on some warnings, such as a bad Environment= line, so any line
+  # about this unit fails. Lines about the machine's own units are not ours.
   out="$(systemd-analyze verify "$service" 2>&1)" || fail "systemd-analyze: $out"
-  [ -z "$out" ] || fail "systemd-analyze: $out"
+  ours="$(grep -F "$service" <<<"$out" || true)"
+  [ -z "$ours" ] || fail "systemd-analyze: $ours"
 fi
 
 echo "install.sh: ok"
