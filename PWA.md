@@ -82,6 +82,12 @@ What each step does:
    port. It needs MagicDNS and HTTPS certificates turned on in the tailnet's
    admin console.
 
+The script writes under `$XDG_CONFIG_HOME` (or `~/.config`), which should be
+the same folder the systemd user manager uses; it is unless you set
+`XDG_CONFIG_HOME` only in your shell. A missing `--static` folder or a bad
+flag makes `codeaf pwa` exit with status 2, which the unit does not restart
+on: fix it and run `systemctl --user restart codeaf-pwa`.
+
 Then `curl -s http://127.0.0.1:8443/healthz` should answer, and the app opens
 at `https://<machine>.<tailnet>.ts.net`. On the phone, add it to the home
 screen from the browser's share or menu button.
@@ -201,13 +207,17 @@ Open a pull request from `upgrade-vX.Y.Z` into `pwa-bridge` only so CI runs
 on it; do not merge it with GitHub's button. Squash or rebase merging writes
 new commits, so the release tag would stop being an ancestor of
 `pwa-bridge` and the next upgrade's `git describe` would find the old
-release. Once CI is green, move the branch and close the pull request:
+release. Once CI is green, move the branch:
 
 ```sh
 git push --force-with-lease=pwa-bridge origin upgrade-vX.Y.Z:pwa-bridge
 ```
 
-Then run `contrib/pwa/install.sh` again on the machine.
+GitHub then shows the pull request as merged. Branch protection that blocks
+force pushes on `pwa-bridge` has to allow this one. Any other clone moves with
+`git fetch && git reset --hard origin/pwa-bridge`, and an open branch with
+`git rebase --onto origin/pwa-bridge <old pwa-bridge commit>`. Then run
+`contrib/pwa/install.sh` again on the machine.
 
 When upstream changes `internal/remote` or `internal/session`, `adapter.go` is
 the file to fix. If the protocol changes, update `testdata/fold.json` here and

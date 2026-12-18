@@ -81,9 +81,10 @@ while [ "$#" -gt 0 ]; do
     --allow-login) need_value "$@"; listed "$@"; logins+=("$2"); shift 2 ;;
     --root | --repo)
       need_value "$@"
-      listed "$@"
       [ -d "$2" ] || die "$1 $2 is not a folder"
-      places+=("$1" "$(cd "$2" && pwd)")
+      place="$(cd "$2" && pwd)"
+      listed "$1" "$place"
+      places+=("$1" "$place")
       shift 2
       ;;
     --origin) need_value "$@"; listed "$@"; origins+=("$2"); shift 2 ;;
@@ -136,13 +137,18 @@ path_line="$bin"
 IFS=: read -r -a path_dirs <<<"${PATH:-/usr/local/bin:/usr/bin:/bin}"
 for dir in "${path_dirs[@]+"${path_dirs[@]}"}"; do
   case "$dir" in
+    *'"'* | *\\* | *$'\n'*)
+      printf 'install.sh: left %s out of the unit'"'"'s PATH: it has a quote or backslash\n' "$dir" >&2
+      continue
+      ;;
     /*) ;;
     *) continue ;;
   esac
   case ":$path_line:" in *":$dir:"*) continue ;; esac
   path_line+=":$dir"
 done
-path_value="$(quoted "PATH=$path_line")"
+# systemd expands no variables in Environment=, so only % is doubled here.
+path_value="\"PATH=${path_line//%/%%}\""
 
 unit="$(
   while IFS= read -r line; do

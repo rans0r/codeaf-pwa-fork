@@ -73,7 +73,13 @@ if command -v systemd-analyze >/dev/null; then
   # It exits 0 on some warnings, such as a bad Environment= line, so any line
   # about this unit fails. Lines about the machine's own units are not ours.
   out="$(systemd-analyze verify "$service" 2>&1)" || fail "systemd-analyze: $out"
-  ours="$(grep -F "$service" <<<"$out" || true)"
+  ours="$(grep -F -e "$service" -e 'codeaf-pwa.service' <<<"$out" || true)"
+  [ -z "$ours" ] || fail "systemd-analyze: $ours"
+  # And the unit with every awkward value, from the dry run above.
+  mkdir "$tmp/odd"
+  printf '%s\n' "$unit" >"$tmp/odd/codeaf-pwa.service"
+  out="$(systemd-analyze verify "$tmp/odd/codeaf-pwa.service" 2>&1)" || fail "systemd-analyze: $out"
+  ours="$(grep -F 'codeaf-pwa.service' <<<"$out" || true)"
   [ -z "$ours" ] || fail "systemd-analyze: $ours"
 fi
 
