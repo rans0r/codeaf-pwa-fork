@@ -247,6 +247,10 @@ var funnelKnownSecondTransports = map[string]string{
 	// for the claude-code service, and it answers the funnel's own request by
 	// running the person's Claude Code rather than dialling anything.
 	"internal/claudemodel/claudemodel.go": "the provider funnel's Claude Code adapter",
+	// Antigravity's is the same kind: config attaches it to provider.Client
+	// for the antigravity service, and it answers the funnel's own request by
+	// running the person's agy.
+	"internal/agymodel/agymodel.go": "the provider funnel's Antigravity adapter",
 }
 
 // TestNothingOutsideTheFunnelTalksToAModelEndpoint is law (a).

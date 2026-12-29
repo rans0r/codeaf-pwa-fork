@@ -230,6 +230,11 @@ func TestAnEmptyPlaceSaysWhatToDoNext(t *testing.T) {
 // wordmark stood at column 49 and the identical letterform, one keypress later,
 // at column 43. They are the only two screens this wordmark is ever drawn on.
 func TestTheWordmarkDoesNotMoveWhenSetupEnds(t *testing.T) {
+	// The provider list's length decides whether the wordmark fits, so the
+	// machine's own claude and agy programs must not decide it.
+	claudeHere, agyHere := claudeCodeHere, antigravityHere
+	claudeCodeHere, antigravityHere = func() bool { return false }, func() bool { return false }
+	t.Cleanup(func() { claudeCodeHere, antigravityHere = claudeHere, agyHere })
 	for _, size := range []struct{ w, h int }{{160, 50}, {120, 40}, {80, 24}, {60, 30}} {
 		a := newTestApp(nil)
 		a.width, a.height = size.w, size.h

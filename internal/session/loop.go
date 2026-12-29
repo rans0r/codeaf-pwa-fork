@@ -82,6 +82,7 @@ import (
 
 	"github.com/Agent-Field/agentfield/sdk/go/ai"
 	"github.com/Agent-Field/codeaf/internal/agentdid"
+	"github.com/Agent-Field/codeaf/internal/agymodel"
 	"github.com/Agent-Field/codeaf/internal/approval"
 	"github.com/Agent-Field/codeaf/internal/claudemodel"
 	"github.com/Agent-Field/codeaf/internal/codexauth"
@@ -742,7 +743,8 @@ func (a *Agent) runTurn(ctx context.Context, hub *eventHub, user userMessage) (f
 	// A MODEL WHOSE OWN PROGRAM RUNS COMMANDS (internal/claudemodel) is handed the
 	// conversation's identity for them, as the commands codeaf runs are.
 	if a.config.actorDID != "" {
-		ctx = claudemodel.WithEnv(ctx, []string{agentdid.AgentDIDEnv + "=" + a.config.actorDID})
+		identity := []string{agentdid.AgentDIDEnv + "=" + a.config.actorDID}
+		ctx = agymodel.WithEnv(claudemodel.WithEnv(ctx, identity), identity)
 	}
 	// ONE MECHANISM ANSWERS ONE SILENCE, AND IT IS NOT THIS ONE. This loop used
 	// to keep a hedge of its own here: an eight-second timer that, on a request

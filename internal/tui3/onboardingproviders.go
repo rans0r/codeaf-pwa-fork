@@ -2,6 +2,8 @@ package tui3
 
 import (
 	"context"
+	"github.com/Agent-Field/codeaf/internal/agyagent"
+	"github.com/Agent-Field/codeaf/internal/agymodel"
 	"github.com/Agent-Field/codeaf/internal/claudeagent"
 	"github.com/Agent-Field/codeaf/internal/claudemodel"
 	"strings"
@@ -52,14 +54,14 @@ func providerCatalog(catalog []modelsource.Source) []modelsource.Source {
 
 func (a *app) setupProviderRows() []setupProviderRow {
 	var rows []setupProviderRow
-	claudeHere := claudeCodeHere()
+	claudeHere, agyHere := claudeCodeHere(), antigravityHere()
 	for _, source := range providerCatalog(a.modelCatalog) {
 		// THE CLAUDE PROVIDER IS OFFERED ONLY WHERE IT IS INSTALLED, as the app's first
 		// run offers it: it needs no key, so on a machine without the `claude`
 		// program the row could only ever answer that it is missing. The later
 		// add-a-provider menu follows the same rule; /connect still lists it
 		// everywhere, with that answer.
-		if source.ID == claudemodel.ID && !claudeHere {
+		if source.ID == claudemodel.ID && !claudeHere || source.ID == agymodel.ID && !agyHere {
 			continue
 		}
 		rows = append(rows, setupProviderRow{source.ID, source.Name})
@@ -71,6 +73,13 @@ func (a *app) setupProviderRows() []setupProviderRow {
 // the program and runs nothing.
 var claudeCodeHere = func() bool {
 	_, err := claudeagent.Binary()
+	return err == nil
+}
+
+// antigravityHere says the `agy` program is on this machine, by the same rule
+// as claudeCodeHere. It looks for the program and runs nothing.
+var antigravityHere = func() bool {
+	_, err := agyagent.Binary()
 	return err == nil
 }
 

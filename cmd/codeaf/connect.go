@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Agent-Field/codeaf/internal/agyagent"
+	"github.com/Agent-Field/codeaf/internal/agymodel"
 	"github.com/Agent-Field/codeaf/internal/claudeagent"
 	"github.com/Agent-Field/codeaf/internal/claudemodel"
 	"io"
@@ -67,6 +69,8 @@ func runConnect(args []string) error {
 		return connectOpenRouter(context.Background(), config.ProfileDir(), *noBrowser)
 	case claudemodel.ID:
 		return connectClaudeCode(context.Background(), config.ProfileDir())
+	case agymodel.ID:
+		return connectAntigravity(context.Background(), config.ProfileDir())
 	default:
 		return connectKeyService(context.Background(), config.ProfileDir(), service, strings.TrimSpace(*region))
 	}
@@ -131,6 +135,41 @@ func connectClaudeCode(ctx context.Context, profileDir string) error {
 		models += fmt.Sprintf(" and %d versions", versions)
 	}
 	words = append(words, models)
+	fmt.Fprintln(usageOut, strings.Join(words, " · "))
+	return nil
+}
+
+// connectAntigravity connects the person's own agy CLI. It asks for no key,
+// because codeaf never holds its sign-in: it checks the program is here and
+// signed in, keeps the row and remembers the account's models, as the app's
+// Connect does. The line names the first models and counts the rest, so it
+// stays one line however many the account lists.
+func connectAntigravity(ctx context.Context, profileDir string) error {
+	outcome, err := config.ConnectAntigravity(ctx, profileDir)
+	if err != nil {
+		return connectFailed(agymodel.ID, err)
+	}
+	status := agyagent.ReadStatus(ctx)
+	words := []string{agymodel.ID + " is connected"}
+	if status.Version != "" {
+		words = append(words, "agy "+status.Version)
+	}
+	if status.Method != "" {
+		words = append(words, status.Method)
+	}
+	const named = 4
+	var models []string
+	for i, id := range outcome.ModelIDs {
+		if i == named {
+			break
+		}
+		models = append(models, agymodel.ID+"/"+id)
+	}
+	line := "models: " + strings.Join(models, ", ")
+	if rest := len(outcome.ModelIDs) - named; rest > 0 {
+		line += fmt.Sprintf(" and %d more", rest)
+	}
+	words = append(words, line)
 	fmt.Fprintln(usageOut, strings.Join(words, " · "))
 	return nil
 }
@@ -209,6 +248,8 @@ func listConnections(profileDir string) error {
 			method = "browser"
 		case claudemodel.ID:
 			method = "your Claude Code sign-in"
+		case agymodel.ID:
+			method = "your Antigravity sign-in"
 		}
 		line(source.Written, method, held[source.ID])
 	}

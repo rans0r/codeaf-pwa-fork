@@ -230,6 +230,8 @@ func TestVendoredListingHintsAndProbeModelsMatchTheProviderSurvey(t *testing.T) 
 		// The connect check always sends a bearer, so its 200 proves that
 		// the key sent was accepted. Chat completions share that root.
 		{"opencode-go", ListingModels, "", "glm-5.3"},
+		// agy lists the account's models itself; nothing is dialled.
+		{"antigravity", ListingNone, "", "gemini-helium-medium"},
 	}
 	// Rows are read by identity, not position: claude-code sits between
 	// custom and opencode-go and makes no listing claim this table covers.
@@ -244,7 +246,7 @@ func TestVendoredListingHintsAndProbeModelsMatchTheProviderSurvey(t *testing.T) 
 				index, row.ID, row.Listing, row.ProbeModel, row.Preferred,
 				expected.id, expected.listing, expected.probeModel, expected.preferred)
 		}
-		if row.ID != "codex" && row.ID != "claude-code" && (row.Probe.Method != "GET" || row.Probe.Address != "/models") {
+		if row.ID != "codex" && row.ID != "claude-code" && row.ID != "antigravity" && (row.Probe.Method != "GET" || row.Probe.Address != "/models") {
 			t.Errorf("row %s does not try the listing first: %+v", row.ID, row.Probe)
 		}
 	}
