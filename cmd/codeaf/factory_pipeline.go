@@ -188,6 +188,10 @@ func factoryRulesAt(profileDir string) *factorygithub.PipelineLoader {
 			return nil
 		}
 		return forge.NewClient(token)
+	}).ReadLocally(func(repo string) bool {
+		// A repository the profile's floor watches as Bitbucket's keeps its
+		// pipeline in its checkout; GitHub's repository of that name is not it.
+		return store.RepoForgeAt(filepath.Join(profile, "v3", "factory"), repo) == factory.ForgeBitbucket
 	})
 	factoryRuleCaches.profiles[profile] = loader
 	return loader

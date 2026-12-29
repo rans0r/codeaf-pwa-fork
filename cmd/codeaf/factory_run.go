@@ -227,15 +227,19 @@ func buildFactoryRunnerWith(items, floor *store.Store, workspace, profileDir str
 	history, _ := record.Open(floor, record.Options{})
 	opts := factoryrun.Options{
 		Store: items,
+		// Which host a repository is on is the floor's record; items may be
+		// a worker's mirror, which holds the jobs only.
+		OnBitbucket: floor.OnBitbucket,
 		Exec: map[factory.StageKind]factoryrun.Executor{
 			factory.StageChat:  factoryChatStage(items, profileDir, factoryrun.NewChatExecutor(maker)),
 			factory.StageCheck: factoryrun.NewCheckExecutor(factoryrun.CheckOptions{}),
 			factory.StagePost: factoryrun.NewPostExecutorWith(factoryrun.PostOptions{
-				Record:    history,
-				Source:    source,
-				Policy:    func(it factory.Item) []string { return recipe(it).Policy },
-				Push:      factoryrun.GitPush(pushGit),
-				Publisher: postPublisher,
+				Record:      history,
+				Source:      source,
+				Policy:      func(it factory.Item) []string { return recipe(it).Policy },
+				Push:        factoryrun.GitPush(pushGit),
+				Publisher:   postPublisher,
+				OnBitbucket: floor.OnBitbucket,
 			}),
 			// A GATE IS A PERSON, and the loop answers it before it would look
 			// for an executor, so there is none to give.

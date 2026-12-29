@@ -343,3 +343,9 @@ func (st *Store) OnBitbucket(it factory.Item) bool {
 	repo := factory.RepoOf(it)
 	return repo != "" && st.RepoForge(repo) == factory.ForgeBitbucket
 }
+
+// RepoForgeAt is [Store.RepoForge] for the floor at root, read without opening
+// it, for a reader that knows only where a profile's floor lives.
+func RepoForgeAt(root, repo string) string {
+	return (&Store{root: root}).RepoForge(repo)
+}

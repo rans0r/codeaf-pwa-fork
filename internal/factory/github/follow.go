@@ -319,6 +319,11 @@ func followOpened(ctx context.Context, src factory.Source, st *store.Store) erro
 		if it.DoneHow == "closed_locally" || !factory.IsIssueJob(it) || it.PullRequest == nil || it.PullRequest.Number <= 0 || sw.OffJob(it) {
 			continue
 		}
+		// A job on Bitbucket is followed by Bitbucket's pass; asked of GitHub
+		// by its owner/name, its pull request is a 404 or someone else's.
+		if st.OnBitbucket(it) {
+			continue
+		}
 		owner, name, ok := pullRepo(it)
 		if !ok {
 			continue

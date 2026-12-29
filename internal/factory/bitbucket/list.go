@@ -56,7 +56,12 @@ func (c *Client) Repositories(ctx context.Context) ([]RepositoryInfo, error) {
 	if err != nil {
 		return nil, err
 	}
+	// ONE WORKSPACE THAT CANNOT BE LISTED HIDES ONLY ITSELF (an IP allowlist,
+	// no rights in it): the others are still the person's to pick, and the
+	// listing fails only when no workspace could be read.
 	var out []RepositoryInfo
+	var firstErr error
+	listed := 0
 	for _, workspace := range workspaces {
 		err := c.pages(ctx, "/repositories/"+url.PathEscape(workspace)+"?pagelen=100", func(raw json.RawMessage) error {
 			var r struct {
@@ -74,8 +79,15 @@ func (c *Client) Repositories(ctx context.Context) ([]RepositoryInfo, error) {
 			return nil
 		})
 		if err != nil {
-			return nil, err
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
+		listed++
+	}
+	if listed == 0 && firstErr != nil {
+		return nil, firstErr
 	}
 	return out, nil
 }

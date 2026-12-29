@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/Agent-Field/codeaf/internal/factory"
+	"github.com/Agent-Field/codeaf/internal/factory/store"
 )
 
 const computerTrailer = "Factory-Approval: evt_0123abcd computer"
@@ -98,15 +99,22 @@ func TestAPublishWithNoPullRequestAPIPushesAndFinishesWithTheLink(t *testing.T) 
 }
 
 // A REPOSITORY WATCHED AS BITBUCKET'S PUBLISHES ON A COMPUTER APPROVAL, as a
-// folder on Bitbucket does.
+// folder on Bitbucket does. The worker runs on its own mirror of the job,
+// which knows nothing of which host each repository is on: that is the
+// floor's, and the runner asks the floor ([Options.OnBitbucket]).
 func TestAComputerApprovalPublishesABitbucketRepositoryJob(t *testing.T) {
 	g := newPublishRig(t, factory.Item{Num: 12, Kind: factory.KindIssue, Repo: "team/api", Title: "Fix it"})
-	if err := g.st.SetRepos([]string{"team/api"}); err != nil {
+	floor, err := store.Open(t.TempDir())
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := g.st.SetRepoForges(map[string]string{"team/api": factory.ForgeBitbucket}); err != nil {
+	if err := floor.SetRepos([]string{"team/api"}); err != nil {
 		t.Fatal(err)
 	}
+	if err := floor.SetRepoForges(map[string]string{"team/api": factory.ForgeBitbucket}); err != nil {
+		t.Fatal(err)
+	}
+	g.r.opts.OnBitbucket = floor.OnBitbucket
 	mustGit(t, g.dir, "add", "ledger.go")
 	mustGit(t, g.dir, "commit", "-q", "-m", "approved work")
 	head := mustGit(t, g.dir, "rev-parse", "HEAD")

@@ -152,7 +152,7 @@ func (r *Runner) Publish(id int, trailer string) error {
 		// Only a job on Bitbucket publishes on an approval made at this
 		// computer ([store.Store.OnBitbucket]).
 		it, err := r.opts.Store.Get(id)
-		if err != nil || !r.opts.Store.OnBitbucket(it) {
+		if err != nil || !r.onBitbucket(it) {
 			return ErrLocalApproval
 		}
 	} else if !ValidTrailer(trailer) {
@@ -813,4 +813,12 @@ func (g publishGuardGit) Run(dir string, args ...string) (string, error) {
 		}
 	}
 	return g.Git.Run(dir, args...)
+}
+
+// onBitbucket is [Options.OnBitbucket], else the runner's own store's answer.
+func (r *Runner) onBitbucket(it factory.Item) bool {
+	if r.opts.OnBitbucket != nil {
+		return r.opts.OnBitbucket(it)
+	}
+	return r.opts.Store.OnBitbucket(it)
 }

@@ -51,3 +51,36 @@ func TestAPostStageOnBitbucketPostsOnThisComputersApproval(t *testing.T) {
 		t.Fatalf("post on GitHub = %v writes %+v, want ErrLocalApproval and nothing written", err, src.got)
 	}
 }
+
+// A repository the floor watches as Bitbucket's posts on this computer's
+// approval too; the post executor asks the floor, not the worker's mirror.
+func TestAPostStageOnABitbucketRepositoryPostsOnThisComputersApproval(t *testing.T) {
+	mirror, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := record.Open(mirror, record.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	floor, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := floor.SetRepos([]string{"team/api"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := floor.SetRepoForges(map[string]string{"team/api": factory.ForgeBitbucket}); err != nil {
+		t.Fatal(err)
+	}
+	it := item()
+	it.Repo, it.Product = "team/api", ""
+	if _, err := rec.Append(context.Background(), record.Event{Kind: record.Approved, Job: it.ID, Actor: record.Actor{Kind: record.ActorComputer}}); err != nil {
+		t.Fatal(err)
+	}
+	src := &fakeSource{}
+	ex := NewPostExecutorWith(PostOptions{Record: rec, Source: func(string) factory.Source { return src }, OnBitbucket: floor.OnBitbucket})
+	if _, err := ex.Run(context.Background(), Job{Item: it, Stage: factory.Stage{Ask: "comment: looks right"}}); err != nil || len(src.got) != 1 {
+		t.Fatalf("post = %v writes %+v, want it posted on this computer's approval", err, src.got)
+	}
+}

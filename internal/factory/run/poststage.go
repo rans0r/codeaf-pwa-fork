@@ -32,6 +32,10 @@ type PostOptions struct {
 	// Source and Push: the organization's server runner writes each job
 	// through that job's doors, as the member who started it.
 	Publisher func(context.Context, factory.Item) (PublishTarget, error)
+	// OnBitbucket says a job is on Bitbucket, where this computer's approval
+	// is the only one a job can have, so a post cites it. Nil answers only for
+	// a folder on Bitbucket ([factory.FolderOnBitbucket]).
+	OnBitbucket func(factory.Item) bool
 }
 
 // NewPostExecutor runs a post stage: one write through the item's source.
@@ -135,8 +139,12 @@ func NewPostExecutorWith(o PostOptions) Executor {
 			}
 			// This computer's approval names no forge login, so it posts only
 			// on Bitbucket, where it is the only approval a job can have
-			// ([factory.FolderOnBitbucket] says why).
-			if LocalApproval(trailer) && !factory.FolderOnBitbucket(it) {
+			// ([PostOptions.OnBitbucket]).
+			onBitbucket := factory.FolderOnBitbucket
+			if o.OnBitbucket != nil {
+				onBitbucket = o.OnBitbucket
+			}
+			if LocalApproval(trailer) && !onBitbucket(it) {
 				return factory.StageResult{}, ErrLocalApproval
 			}
 			if verb == "pr" || verb == "comment" {

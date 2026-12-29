@@ -24,6 +24,7 @@ import (
 	"github.com/Agent-Field/codeaf/internal/factory/api"
 	factorybitbucket "github.com/Agent-Field/codeaf/internal/factory/bitbucket"
 	factorygithub "github.com/Agent-Field/codeaf/internal/factory/github"
+	"github.com/Agent-Field/codeaf/internal/factory/pipeline"
 	"github.com/Agent-Field/codeaf/internal/factory/store"
 	"github.com/Agent-Field/codeaf/internal/gitpolicy"
 	"github.com/Agent-Field/codeaf/internal/guard"
@@ -50,6 +51,11 @@ type setupState struct {
 	View    api.FactorySetup     `json:"view"`
 	Waiting map[string]time.Time `json:"waiting"`
 	Pages   map[string]int       `json:"pages"`
+	// StayOnGitHub holds the GitHub step after the person pressed Back to it,
+	// until they continue or connect GitHub there. Without it a Bitbucket
+	// account filling the step moves setup on at the next look, and GitHub
+	// could never be added ([Handler.discoverBitbucket]).
+	StayOnGitHub bool `json:"stay_on_github,omitempty"`
 }
 
 func (h *Handler) setupPath() string { return filepath.Join(h.config.Store.Root(), "setup.json") }
@@ -511,6 +517,7 @@ func (h *Handler) setupAction(ctx context.Context, out *setupState, body api.Fac
 		if out.View.State != "github" && out.View.State != "repos" {
 			return errors.New("finish the current setup step first")
 		}
+		out.StayOnGitHub = false
 		if err := h.discoverSetup(ctx, out); err != nil {
 			return err
 		}
@@ -590,6 +597,7 @@ func (h *Handler) setupAction(ctx context.Context, out *setupState, body api.Fac
 		if !out.View.GitHub.Connected {
 			return errors.New("GitHub is not connected")
 		}
+		out.StayOnGitHub = false
 		out.View.State = "repos"
 	case "select_repos", "ingest":
 		if out.View.State == "github" && out.View.GitHub.Connected && h.mode() == api.FactoryTeam {
@@ -648,6 +656,7 @@ func (h *Handler) setupAction(ctx context.Context, out *setupState, body api.Fac
 		switch out.View.State {
 		case "repos":
 			out.View.State = "github"
+			out.StayOnGitHub = true
 		case "checkouts":
 			out.View.State = "reading"
 			for i := range out.View.Repos {
@@ -862,12 +871,13 @@ func (h *Handler) finishSetupReading(out *setupState) error {
 			}
 		}
 	}
-	if err := h.setSetupRepos(watched); err != nil {
+	// Each one's host is kept BEFORE the list naming it is saved: a watched
+	// repository with no mark is GitHub's, and a poll landing between the two
+	// writes would ask GitHub about a Bitbucket repository.
+	if err := h.config.Store.SetRepoForges(forges); err != nil {
 		return err
 	}
-	// Each one's host is kept beside the list, so the GitHub poll leaves a
-	// Bitbucket repository alone and its jobs publish to Bitbucket.
-	if err := h.config.Store.SetRepoForges(forges); err != nil {
+	if err := h.setSetupRepos(watched); err != nil {
 		return err
 	}
 	out.View.State = "done"
@@ -897,7 +907,15 @@ func (h *Handler) setupPipelineSource(ctx context.Context, repo *api.SetupRepo) 
 	} else if h.config.Store != nil {
 		dir = h.config.Store.CheckoutDir(repo.ID)
 	}
-	f, err := h.config.Pipeline(ctx, repo.ID, dir)
+	var f pipeline.File
+	var err error
+	if setupOnBitbucket(*repo) {
+		// A Bitbucket repository's pipeline is its checkout's: GitHub's
+		// repository of the same name is someone else's, or nobody's.
+		f, err = pipeline.Load(dir)
+	} else {
+		f, err = h.config.Pipeline(ctx, repo.ID, dir)
+	}
 	source := "defaults"
 	switch {
 	case err == nil && f.Source == "file":

@@ -116,7 +116,7 @@ func (h *Handler) discoverBitbucket(ctx context.Context, out *setupState, github
 	}
 	out.View.GitHub.VisibleRepos = len(out.View.Repos)
 	out.View.GitHub.Organization = commonOwner(out.View.Repos)
-	if out.View.State == "github" {
+	if out.View.State == "github" && !out.StayOnGitHub {
 		out.View.State = "repos"
 	}
 	return nil
@@ -187,14 +187,15 @@ func (h *Handler) withBitbucketRepos(ctx context.Context, available []factory.Re
 	return available
 }
 
-// markBitbucketRepos records as Bitbucket's each of names the Bitbucket
-// listing holds and GitHub's did not, BEFORE the list is saved: a repository
-// on the list with no host is GitHub's, and the GitHub poll would ask GitHub
-// about it.
-func (h *Handler) markBitbucketRepos(ctx context.Context, names []string) error {
+// markBitbucketRepos records as Bitbucket's each of names that the Bitbucket
+// listing has and GitHub's does not, BEFORE the watched list naming them is
+// saved: a watched repository with no mark is GitHub's, and the GitHub poll
+// would ask GitHub about it. It answers the names it newly marked, so a save
+// that is then refused can take the marks back ([Handler.unmarkBitbucketRepos]).
+func (h *Handler) markBitbucketRepos(ctx context.Context, names []string) ([]string, error) {
 	repos := h.bitbucketRepos(ctx)
 	if len(repos) == 0 || h.config.Store == nil {
-		return nil
+		return nil, nil
 	}
 	saved, _ := h.config.Store.AvailableRepos()
 	github := map[string]bool{}
@@ -206,14 +207,29 @@ func (h *Handler) markBitbucketRepos(ctx context.Context, names []string) error 
 		on[strings.ToLower(r.FullName)] = true
 	}
 	forges := map[string]string{}
+	var marked []string
 	for _, name := range names {
 		key := strings.ToLower(strings.TrimSpace(name))
-		if on[key] && !github[key] && factory.RepoName(name) {
+		if on[key] && !github[key] && factory.RepoName(name) && h.config.Store.RepoForge(name) != factory.ForgeBitbucket {
 			forges[name] = factory.ForgeBitbucket
+			marked = append(marked, name)
 		}
 	}
 	if len(forges) == 0 {
-		return nil
+		return nil, nil
 	}
-	return h.config.Store.SetRepoForges(forges)
+	return marked, h.config.Store.SetRepoForges(forges)
+}
+
+// unmarkBitbucketRepos takes back marks a refused save left behind, so a
+// repository nobody watches is not remembered as Bitbucket's.
+func (h *Handler) unmarkBitbucketRepos(names []string) {
+	if len(names) == 0 || h.config.Store == nil {
+		return
+	}
+	forges := map[string]string{}
+	for _, name := range names {
+		forges[name] = factory.ForgeGitHub
+	}
+	_ = h.config.Store.SetRepoForges(forges)
 }

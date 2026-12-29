@@ -15,4 +15,8 @@ scope, since Bitbucket removed its cross-workspace listing (CHANGE-2770) and
 the per-workspace route is the only one left. Setup reads no Bitbucket issues;
 work reaches a Bitbucket repository from Jira through a routing rule. Bitbucket
 repositories belong to a Personal factory: an organization's runners cannot
-clone or push them.
+clone or push them. A Bitbucket repository's factory.yaml comes from its
+checkout and never from a GitHub repository of the same name; the GitHub
+follow pass leaves its pull requests alone; a workspace that cannot be listed
+hides only itself; and Back from Repositories keeps setup on the GitHub step
+so GitHub can be connected too.

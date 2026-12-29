@@ -3,6 +3,7 @@ package serve
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -156,5 +157,42 @@ func TestTheRepositoriesPageOffersAndWatchesBitbucketRepositories(t *testing.T) 
 	}
 	if github, _ := f.st.GitHubRepos(); len(github) != 0 {
 		t.Fatalf("the GitHub poll would ask GitHub about %v", github)
+	}
+	// Turning one repository on by itself marks it Bitbucket's too.
+	f.request(t, "PUT", "/v1/repos/acme/api", "operator-secret", map[string]any{"on": true}, 200, nil)
+	if got := f.st.RepoForge("acme/api"); got != factory.ForgeBitbucket {
+		t.Fatalf("acme/api turned on by itself is on %q, want bitbucket", got)
+	}
+	if github, _ := f.st.GitHubRepos(); len(github) != 0 {
+		t.Fatalf("the GitHub poll would ask GitHub about %v", github)
+	}
+}
+
+// BACK FROM REPOSITORIES STAYS ON THE GITHUB STEP. With Bitbucket filling the
+// step, every look at setup used to move it straight on to Repositories, so a
+// person who also wanted GitHub could never connect it. Back now holds the
+// step until they continue or connect GitHub there.
+func TestBackFromBitbucketsRepositoriesLetsGitHubBeConnected(t *testing.T) {
+	f := peopleV2Setup(t, api.FactorySolo)
+	setupBitbucket(t, f)
+	asked := false
+	f.h.seam.ConnectGitHub = func(context.Context, string) error { asked = true; return errors.New("not in this test") }
+	var out api.FactorySetup
+	f.request(t, "GET", "/v1/factory-setup/local", "operator-secret", nil, 200, &out)
+	if out.State != "repos" {
+		t.Fatalf("setup with Bitbucket alone is %q, want repos", out.State)
+	}
+	f.request(t, "POST", "/v1/factory-setup/local", "operator-secret", api.FactorySetupRequest{Verb: "back"}, 200, &out)
+	f.request(t, "GET", "/v1/factory-setup/local", "operator-secret", nil, 200, &out)
+	if out.State != "github" {
+		t.Fatalf("after Back setup is %q, want it to stay on the GitHub step", out.State)
+	}
+	f.request(t, "POST", "/v1/factory-setup/local", "operator-secret", api.FactorySetupRequest{Verb: "connect", Source: "gh"}, 409, nil)
+	if !asked {
+		t.Fatal("connecting GitHub from the GitHub step was refused before GitHub was asked")
+	}
+	f.request(t, "POST", "/v1/factory-setup/local", "operator-secret", api.FactorySetupRequest{Verb: "discover"}, 200, &out)
+	if out.State != "repos" {
+		t.Fatalf("continuing from the GitHub step left setup %q, want repos", out.State)
 	}
 }

@@ -183,6 +183,12 @@ type Event struct {
 // Options builds a [Runner].
 type Options struct {
 	Store *store.Store
+	// OnBitbucket says a job is on Bitbucket, a folder or a repository the
+	// floor watches as Bitbucket's, so this computer's approval may publish it.
+	// A worker's Store is its own mirror, which holds the jobs but not which
+	// host each repository is on, so the wire hands the floor's answer. Nil
+	// asks Store.
+	OnBitbucket func(factory.Item) bool
 	// Remote runs a RunOn job (factory.Item.RunOn) on AgentField instead of
 	// its own steps, and returns when the run has ended: nil when it
 	// succeeded, the run's error when it failed. It keeps the job's steps,

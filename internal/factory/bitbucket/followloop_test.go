@@ -3,6 +3,7 @@ package bitbucket_test
 import (
 	"context"
 	"net/http"
+	"os/exec"
 	"testing"
 
 	"github.com/Agent-Field/codeaf/internal/factory"
@@ -53,5 +54,37 @@ func TestThePullRequestsOfBitbucketJobsAreFollowed(t *testing.T) {
 		if call == "GET /2.0/repositories/acme/web/pullrequests/4" {
 			t.Fatal("a GitHub job's pull request was asked of Bitbucket")
 		}
+	}
+}
+
+// A FOLDER ON BITBUCKET IS FOLLOWED TOO: its pull request was opened from a
+// checkout whose origin is on bitbucket.org, and a merge made there reaches
+// the job like a watched repository's.
+func TestThePullRequestOfABitbucketFolderJobIsFollowed(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder := t.TempDir()
+	for _, args := range [][]string{{"init", "-q"}, {"remote", "add", "origin", "git@bitbucket.org:acme/widgets.git"}} {
+		if out, err := exec.Command("git", append([]string{"-C", folder}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	open := factory.PullRequest{Number: 9, URL: prURL(9), State: factory.PROpen, HeadSHA: headFull}
+	job, err := st.Create(factory.Item{Repo: folder, Title: "Fix login", State: factory.StateShipped, Publish: "pr", HeadCommit: headFull, PullRequest: &open})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newFake(t)
+	followRoutes(f, pullPayload(9, "MERGED", false), []any{}, []any{map[string]any{"status": "modified", "new": map[string]any{"path": "a.go"}}})
+	f.on(http.MethodGet, repoPath+"/pullrequests/9/diff", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("diff --git a/a.go b/a.go\n"))
+	})
+	if err := bitbucket.FollowOpened(context.Background(), f.source(), st); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.Get(job.ID); got.PullRequest == nil || got.PullRequest.State != factory.PRMerged || got.DoneAt.IsZero() {
+		t.Fatalf("after a merge on Bitbucket the folder job reads pr %+v done %v", got.PullRequest, got.DoneAt)
 	}
 }

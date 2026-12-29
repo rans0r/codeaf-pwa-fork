@@ -48,6 +48,8 @@ type PipelineLoader struct {
 	asking behind
 	absent absences
 	now    func() time.Time
+	// localOnly names the repositories that are not GitHub's ([ReadLocally]).
+	localOnly func(repo string) bool
 }
 
 func NewPipelineLoader(api func(context.Context) PipelineAPI) *PipelineLoader {
@@ -57,6 +59,14 @@ func NewPipelineLoader(api func(context.Context) PipelineAPI) *PipelineLoader {
 // WithClock is the loader telling time by now, for a test of [PipelineFresh].
 func (l *PipelineLoader) WithClock(now func() time.Time) *PipelineLoader {
 	l.now = now
+	return l
+}
+
+// ReadLocally is l reading the repositories local answers for from their
+// checkout alone, never from GitHub: a repository on another host (Bitbucket)
+// shares only its owner/name with whatever GitHub has under that name.
+func (l *PipelineLoader) ReadLocally(local func(repo string) bool) *PipelineLoader {
+	l.localOnly = local
 	return l
 }
 
@@ -157,7 +167,7 @@ func (l *PipelineLoader) Close() {
 
 func (l *PipelineLoader) read(ctx context.Context, repo, dir string) pipelineRead {
 	owner, name, ok := strings.Cut(repo, "/")
-	if !ok || owner == "" || name == "" {
+	if !ok || owner == "" || name == "" || l.localOnly != nil && l.localOnly(repo) {
 		return l.local(dir, nil)
 	}
 	var api PipelineAPI

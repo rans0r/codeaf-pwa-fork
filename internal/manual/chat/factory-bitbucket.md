@@ -5,7 +5,8 @@
 With Bitbucket connected (see "connect Bitbucket"), **Set up the Factory**
 needs no GitHub. The step the setup calls **GitHub** shows your Bitbucket
 account and moves on to **Repositories** by itself; its name stays GitHub.
-Repositories lists every repository in your Bitbucket workspaces, beside any
+To add GitHub as well, press **Back** on Repositories: the step then stays
+put until you connect GitHub or continue. Repositories lists every repository in your Bitbucket workspaces, beside any
 GitHub ones. Choose them, then for each pick an existing checkout (its
 `origin` must be that repository on bitbucket.org) or let setup clone it with
 your own git. Setup reads no issues from a Bitbucket repository; its work
@@ -16,7 +17,9 @@ The factory's **Repositories** page offers your Bitbucket repositories too,
 and one turned on there is watched as Bitbucket's. Listing them needs the
 token's `read:workspace:bitbucket` scope; without it the listing is refused
 with "the API token may need the read:workspace:bitbucket scope to list your
-workspaces".
+workspaces". A workspace Bitbucket will not list (an IP allowlist, say) is
+left out and the others are still offered. A Bitbucket repository's
+`.codeaf/factory.yaml` is read from its checkout, never from GitHub.
 
 A job on a Bitbucket repository runs in a worktree of its checkout like any
 repository job. Its start, plan, steps and proof are approved at this

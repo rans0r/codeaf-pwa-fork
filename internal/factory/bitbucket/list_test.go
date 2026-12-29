@@ -66,3 +66,28 @@ func TestARefusedWorkspaceListNamesTheScope(t *testing.T) {
 		t.Fatalf("err = %q, want it to name read:workspace:bitbucket as the gap and among the scopes to tick", err)
 	}
 }
+
+// ONE WORKSPACE THAT CANNOT BE LISTED HIDES ONLY ITSELF. A workspace behind an
+// IP allowlist, or one the person lacks rights in, answers 403; the others'
+// repositories are still the person's to pick. Only when no workspace could be
+// listed is the listing an error.
+func TestAWorkspaceThatCannotBeListedHidesOnlyItself(t *testing.T) {
+	f := newFake(t)
+	f.json(http.MethodGet, "/2.0/user/workspaces", http.StatusOK, map[string]any{"values": []any{
+		map[string]any{"workspace": map[string]any{"slug": "acme"}},
+		map[string]any{"workspace": map[string]any{"slug": "corp"}},
+	}})
+	f.json(http.MethodGet, "/2.0/repositories/acme", http.StatusOK, map[string]any{"values": []any{map[string]any{"full_name": "acme/api"}}})
+	f.json(http.MethodGet, "/2.0/repositories/corp", http.StatusForbidden, map[string]any{"type": "error", "error": map[string]any{"message": "IP not allowed"}})
+	repos, err := f.client().Repositories(context.Background())
+	if err != nil || len(repos) != 1 || repos[0].FullName != "acme/api" {
+		t.Fatalf("listing = %+v, %v; want acme/api despite corp's refusal", repos, err)
+	}
+
+	f = newFake(t)
+	f.json(http.MethodGet, "/2.0/user/workspaces", http.StatusOK, map[string]any{"values": []any{map[string]any{"workspace": map[string]any{"slug": "corp"}}}})
+	f.json(http.MethodGet, "/2.0/repositories/corp", http.StatusForbidden, map[string]any{"type": "error", "error": map[string]any{"message": "IP not allowed"}})
+	if _, err := f.client().Repositories(context.Background()); err == nil || !strings.Contains(err.Error(), "IP not allowed") {
+		t.Fatalf("err = %v, want corp's refusal when no workspace could be listed", err)
+	}
+}
