@@ -22,7 +22,9 @@ import (
 	"github.com/Agent-Field/codeaf/internal/config"
 	"github.com/Agent-Field/codeaf/internal/factory"
 	"github.com/Agent-Field/codeaf/internal/factory/api"
+	factorybitbucket "github.com/Agent-Field/codeaf/internal/factory/bitbucket"
 	factorygithub "github.com/Agent-Field/codeaf/internal/factory/github"
+	"github.com/Agent-Field/codeaf/internal/factory/pipeline"
 	"github.com/Agent-Field/codeaf/internal/factory/store"
 	"github.com/Agent-Field/codeaf/internal/gitpolicy"
 	"github.com/Agent-Field/codeaf/internal/guard"
@@ -49,6 +51,11 @@ type setupState struct {
 	View    api.FactorySetup     `json:"view"`
 	Waiting map[string]time.Time `json:"waiting"`
 	Pages   map[string]int       `json:"pages"`
+	// StayOnGitHub holds the GitHub step after the person pressed Back to it,
+	// until they continue or connect GitHub there. Without it a Bitbucket
+	// account filling the step moves setup on at the next look, and GitHub
+	// could never be added ([Handler.discoverBitbucket]).
+	StayOnGitHub bool `json:"stay_on_github,omitempty"`
 }
 
 func (h *Handler) setupPath() string { return filepath.Join(h.config.Store.Root(), "setup.json") }
@@ -219,6 +226,11 @@ func (h *Handler) reconnectSetupIfNeeded(ctx context.Context, out *setupState) {
 	if err == nil && token != "" && (out.View.State != "done" || !h.setupTokenRefused(ctx, token)) {
 		return
 	}
+	// With no GitHub token, a Bitbucket connection is setup's connection
+	// ([Handler.discoverBitbucket]), and setup keeps its place.
+	if err == nil && token == "" && h.setupBitbucket(ctx) != nil {
+		return
+	}
 	clearSetupConnection(out)
 	switch out.View.State {
 	case "repos", "reading", "checkouts", "done":
@@ -238,8 +250,15 @@ func (h *Handler) discoverSetup(ctx context.Context, out *setupState) error {
 		}
 	}
 	token, err := h.setupToken(ctx)
-	if err != nil || token == "" {
+	if err != nil {
 		return err
+	}
+	if token == "" {
+		if h.setupBitbucket(ctx) == nil {
+			return nil
+		}
+		out.View.Repos = []api.SetupRepo{}
+		return h.discoverBitbucket(ctx, out, false)
 	}
 	var user struct {
 		Login     string `json:"login"`
@@ -361,9 +380,12 @@ func (h *Handler) discoverSetup(ctx context.Context, out *setupState) error {
 	if err := h.config.Store.SetAvailableRepos(store.AvailableRepos{Identity: strings.ToLower(user.Login), Credential: fmt.Sprintf("%x", sha256.Sum256([]byte(token))), ReadAt: h.clock().UTC(), Repos: available}); err != nil {
 		return err
 	}
+	out.View.GitHub.Error = nil
+	if err := h.discoverBitbucket(ctx, out, true); err != nil {
+		return err
+	}
 	out.View.GitHub.VisibleRepos = len(out.View.Repos)
 	out.View.GitHub.Organization = commonOwner(out.View.Repos)
-	out.View.GitHub.Error = nil
 	if h.mode() == api.FactoryTeam && out.View.State == "github" {
 		out.View.State = "repos"
 	}
@@ -495,6 +517,7 @@ func (h *Handler) setupAction(ctx context.Context, out *setupState, body api.Fac
 		if out.View.State != "github" && out.View.State != "repos" {
 			return errors.New("finish the current setup step first")
 		}
+		out.StayOnGitHub = false
 		if err := h.discoverSetup(ctx, out); err != nil {
 			return err
 		}
@@ -574,6 +597,7 @@ func (h *Handler) setupAction(ctx context.Context, out *setupState, body api.Fac
 		if !out.View.GitHub.Connected {
 			return errors.New("GitHub is not connected")
 		}
+		out.StayOnGitHub = false
 		out.View.State = "repos"
 	case "select_repos", "ingest":
 		if out.View.State == "github" && out.View.GitHub.Connected && h.mode() == api.FactoryTeam {
@@ -618,7 +642,7 @@ func (h *Handler) setupAction(ctx context.Context, out *setupState, body api.Fac
 		if body.Verb == "clone" {
 			repo.Clone = "cloning"
 		} else {
-			if err = h.keepSetupCheckout(ctx, repo.ID, path); err != nil {
+			if err = h.keepSetupCheckout(ctx, *repo, path); err != nil {
 				return err
 			}
 			repo.Clone = "found"
@@ -632,6 +656,7 @@ func (h *Handler) setupAction(ctx context.Context, out *setupState, body api.Fac
 		switch out.View.State {
 		case "repos":
 			out.View.State = "github"
+			out.StayOnGitHub = true
 		case "checkouts":
 			out.View.State = "reading"
 			for i := range out.View.Repos {
@@ -660,12 +685,22 @@ func (h *Handler) setupAction(ctx context.Context, out *setupState, body api.Fac
 	return nil
 }
 
-func (h *Handler) keepSetupCheckout(ctx context.Context, repo, path string) error {
+func (h *Handler) keepSetupCheckout(ctx context.Context, row api.SetupRepo, path string) error {
+	repo := row.ID
 	out, err := exec.CommandContext(ctx, "git", gitpolicy.WithoutAutoMaintenance("-C", path, "remote", "get-url", "origin")...).Output()
 	if err != nil {
+		if setupOnBitbucket(row) {
+			return errors.New("Choose an existing Bitbucket checkout")
+		}
 		return errors.New("Choose an existing GitHub checkout")
 	}
 	remote := strings.TrimSpace(string(out))
+	if setupOnBitbucket(row) {
+		if !bitbucketCheckout(remote, repo) {
+			return errors.New("checkout origin does not match the selected repository")
+		}
+		return h.config.Store.SetCheckout(repo, path)
+	}
 	if !strings.EqualFold(remote, "https://github.com/"+repo+".git") && !strings.EqualFold(remote, "https://github.com/"+repo) && !strings.EqualFold(remote, "git@github.com:"+repo+".git") {
 		return errors.New("checkout origin does not match the selected repository")
 	}
@@ -724,6 +759,16 @@ func (h *Handler) runSetup(ctx context.Context, out setupState) {
 		if !repo.Selected {
 			continue
 		}
+		if out.View.State == "reading" && setupOnBitbucket(*repo) && (repo.Read == "next" || repo.Read == "reading") {
+			// Its issues are not GitHub's to read: its work comes from a
+			// feed such as Jira, routed to it.
+			stepCtx, cancel := context.WithTimeout(ctx, setupWait)
+			if source := h.setupPipelineSource(stepCtx, repo); source != nil {
+				repo.Pipeline = source
+			}
+			cancel()
+			repo.Read = "empty"
+		}
 		if out.View.State == "reading" && (repo.Read == "next" || repo.Read == "reading") {
 			repo.Read = "reading"
 			out.Waiting[repo.ID] = h.clock()
@@ -754,7 +799,7 @@ func (h *Handler) runSetup(ctx context.Context, out setupState) {
 		}
 		if repo.Clone == "cloning" && repo.Checkout != nil {
 			stepCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-			err := h.cloneSetupRepo(stepCtx, repo.ID, *repo.Checkout)
+			err := h.cloneSetupRepo(stepCtx, *repo, *repo.Checkout)
 			cancel()
 			if ctx.Err() != nil {
 				return
@@ -816,10 +861,21 @@ func (h *Handler) continueSetup(out *setupState) error {
 // unwatched, because a poll would bring its unread issues in unheld.
 func (h *Handler) finishSetupReading(out *setupState) error {
 	watched := []string{}
+	forges := map[string]string{}
 	for _, repo := range out.View.Repos {
 		if setupReadWhole(repo) {
 			watched = append(watched, repo.ID)
+			forges[repo.ID] = factory.ForgeGitHub
+			if setupOnBitbucket(repo) {
+				forges[repo.ID] = factory.ForgeBitbucket
+			}
 		}
+	}
+	// Each one's host is kept BEFORE the list naming it is saved: a watched
+	// repository with no mark is GitHub's, and a poll landing between the two
+	// writes would ask GitHub about a Bitbucket repository.
+	if err := h.config.Store.SetRepoForges(forges); err != nil {
+		return err
 	}
 	if err := h.setSetupRepos(watched); err != nil {
 		return err
@@ -851,7 +907,15 @@ func (h *Handler) setupPipelineSource(ctx context.Context, repo *api.SetupRepo) 
 	} else if h.config.Store != nil {
 		dir = h.config.Store.CheckoutDir(repo.ID)
 	}
-	f, err := h.config.Pipeline(ctx, repo.ID, dir)
+	var f pipeline.File
+	var err error
+	if setupOnBitbucket(*repo) {
+		// A Bitbucket repository's pipeline is its checkout's: GitHub's
+		// repository of the same name is someone else's, or nobody's.
+		f, err = pipeline.Load(dir)
+	} else {
+		f, err = h.config.Pipeline(ctx, repo.ID, dir)
+	}
 	source := "defaults"
 	switch {
 	case err == nil && f.Source == "file":
@@ -863,14 +927,21 @@ func (h *Handler) setupPipelineSource(ctx context.Context, repo *api.SetupRepo) 
 	return &source
 }
 
-func (h *Handler) cloneSetupRepo(ctx context.Context, repo, path string) error {
+func (h *Handler) cloneSetupRepo(ctx context.Context, row api.SetupRepo, path string) error {
+	repo := row.ID
 	if _, err := os.Stat(path); err == nil {
-		return h.keepSetupCheckout(ctx, repo, path)
+		return h.keepSetupCheckout(ctx, row, path)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
+	}
+	if setupOnBitbucket(row) {
+		if err := factorybitbucket.Clone(ctx, repo, path); err != nil {
+			return err
+		}
+		return h.keepSetupCheckout(ctx, row, path)
 	}
 	// Git obtains credentials from the person's credential helper; no token enters argv or a remote URL.
 	cmd := exec.CommandContext(ctx, "git", gitpolicy.WithoutAutoMaintenance("clone", "--", "https://github.com/"+repo+".git", path)...)
@@ -887,7 +958,7 @@ func (h *Handler) cloneSetupRepo(ctx context.Context, repo, path string) error {
 	if err := cmd.Run(); err != nil {
 		return errors.New("Clone failed; check GitHub access and the destination, then try again")
 	}
-	return h.keepSetupCheckout(ctx, repo, path)
+	return h.keepSetupCheckout(ctx, row, path)
 }
 func (h *Handler) ingestSetupRepo(ctx context.Context, repo *api.SetupRepo, cursor int, progress func(int) error) (*time.Time, error) {
 	release, ok := h.config.Store.TryPoller()
@@ -1026,10 +1097,14 @@ func SetupCheckout(ctx context.Context, st *store.Store, profileDir, repo, path 
 		return "", err
 	}
 	h := &Handler{config: Config{Mode: api.FactorySolo, Store: st, ProfileDir: profileDir}}
+	row := api.SetupRepo{ID: repo}
+	if st.RepoForge(repo) == factory.ForgeBitbucket {
+		row.Forge = factory.ForgeBitbucket
+	}
 	if clone {
-		err = h.cloneSetupRepo(ctx, repo, path)
+		err = h.cloneSetupRepo(ctx, row, path)
 	} else {
-		err = h.keepSetupCheckout(ctx, repo, path)
+		err = h.keepSetupCheckout(ctx, row, path)
 	}
 	return path, err
 }

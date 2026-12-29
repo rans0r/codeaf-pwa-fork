@@ -13,6 +13,7 @@ import (
 	"github.com/Agent-Field/codeaf/internal/env"
 	"github.com/Agent-Field/codeaf/internal/factory"
 	"github.com/Agent-Field/codeaf/internal/factory/api"
+	factorybitbucket "github.com/Agent-Field/codeaf/internal/factory/bitbucket"
 	factorygithub "github.com/Agent-Field/codeaf/internal/factory/github"
 	"github.com/Agent-Field/codeaf/internal/factory/lease"
 	"github.com/Agent-Field/codeaf/internal/factory/pipeline"
@@ -208,7 +209,7 @@ func buildFactoryRunnerWith(items, floor *store.Store, workspace, profileDir str
 		t, _ := factorygithub.TokenAt(ctx, profileDir)
 		return t
 	}}
-	publisher := factoryPublisher(profileDir)
+	publisher := factoryPublisher(floor, profileDir)
 	var postPublisher func(context.Context, factory.Item) (factoryrun.PublishTarget, error)
 	if door != nil {
 		// THE ORGANIZATION'S SERVER RUNNER HOLDS NO GITHUB TOKEN: each job's
@@ -226,15 +227,19 @@ func buildFactoryRunnerWith(items, floor *store.Store, workspace, profileDir str
 	history, _ := record.Open(floor, record.Options{})
 	opts := factoryrun.Options{
 		Store: items,
+		// Which host a repository is on is the floor's record; items may be
+		// a worker's mirror, which holds the jobs only.
+		OnBitbucket: floor.OnBitbucket,
 		Exec: map[factory.StageKind]factoryrun.Executor{
 			factory.StageChat:  factoryChatStage(items, profileDir, factoryrun.NewChatExecutor(maker)),
 			factory.StageCheck: factoryrun.NewCheckExecutor(factoryrun.CheckOptions{}),
 			factory.StagePost: factoryrun.NewPostExecutorWith(factoryrun.PostOptions{
-				Record:    history,
-				Source:    source,
-				Policy:    func(it factory.Item) []string { return recipe(it).Policy },
-				Push:      factoryrun.GitPush(pushGit),
-				Publisher: postPublisher,
+				Record:      history,
+				Source:      source,
+				Policy:      func(it factory.Item) []string { return recipe(it).Policy },
+				Push:        factoryrun.GitPush(pushGit),
+				Publisher:   postPublisher,
+				OnBitbucket: floor.OnBitbucket,
 			}),
 			// A GATE IS A PERSON, and the loop answers it before it would look
 			// for an executor, so there is none to give.
@@ -384,9 +389,18 @@ func factoryBenches() int {
 // repositories (the refresh doors' reason: a token connected a minute ago is
 // the one to use). NIL IS NOT CONNECTED, and a post stage then says so.
 func factorySource(st *store.Store, profileDir string) func(repo string) factory.Source {
-	return func(string) factory.Source {
+	return func(repo string) factory.Source {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
+		// A repository watched as Bitbucket's writes through Bitbucket, and
+		// through nothing when no Bitbucket account is connected here.
+		if st != nil && st.RepoForge(repo) == factory.ForgeBitbucket {
+			client := factoryBitbucketClient(ctx, profileDir)
+			if client == nil {
+				return nil
+			}
+			return factorybitbucket.NewSource(factorybitbucket.Over(client), []string{repo})
+		}
 		src := factoryGitHub(ctx, st, func(ctx context.Context) string {
 			t, _ := factorygithub.TokenAt(ctx, profileDir)
 			return t

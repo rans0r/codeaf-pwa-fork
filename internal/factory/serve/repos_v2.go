@@ -70,6 +70,15 @@ func (h *Handler) repoPower(w http.ResponseWriter, r *http.Request) {
 	if *body.On {
 		detail = "connected repo " + repo
 	}
+	// A repository turned on from Bitbucket's listing is marked Bitbucket's
+	// before it is watched, as a whole-list save does ([Handler.setRepos]).
+	var marked []string
+	if *body.On {
+		var err error
+		if marked, err = h.markBitbucketRepos(r.Context(), []string{repo}); h.failed(w, err) {
+			return
+		}
+	}
 	turnedOn := false
 	if !h.changeRepos(w, r, body.Stop, func(repos []string) []string {
 		turnedOn = *body.On && len(added(repos, []string{repo})) > 0
@@ -84,6 +93,7 @@ func (h *Handler) repoPower(w http.ResponseWriter, r *http.Request) {
 		}
 		return next
 	}) {
+		h.unmarkBitbucketRepos(marked)
 		return
 	}
 	if turnedOn {
@@ -191,11 +201,16 @@ func (h *Handler) setRepos(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, http.StatusUnprocessableEntity, "watched must be an array of repository names")
 		return
 	}
+	marked, err := h.markBitbucketRepos(r.Context(), *body.Watched)
+	if h.failed(w, err) {
+		return
+	}
 	var turnedOn []string
 	if !h.changeRepos(w, r, body.Stop, func(repos []string) []string {
 		turnedOn = added(repos, *body.Watched)
 		return *body.Watched
 	}) {
+		h.unmarkBitbucketRepos(marked)
 		return
 	}
 	h.keepRepos(r, turnedOn)

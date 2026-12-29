@@ -387,7 +387,8 @@ func factoryGitHub(ctx context.Context, st *store.Store, token func(context.Cont
 	if st == nil || token == nil {
 		return nil
 	}
-	repos, err := st.Repos()
+	// A floor watching only Bitbucket repositories has nothing for GitHub.
+	repos, err := st.GitHubRepos()
 	if err != nil || len(repos) == 0 {
 		return nil
 	}
@@ -474,8 +475,12 @@ func startFactoryPoll(st *store.Store, profileDir string) {
 	startFactoryTriage(context.Background(), st)
 	factoryPoll.Do(func() {
 		ctx, cancel := context.WithCancel(context.Background())
-		done := make(chan struct{})
-		factoryPollStop = func() { cancel(); <-done }
+		done, followed := make(chan struct{}), make(chan struct{})
+		factoryPollStop = func() { cancel(); <-done; <-followed }
+		guard.Go("factory/bitbucket-follow", func() {
+			defer close(followed)
+			followBitbucket(ctx, st, profileDir, factoryPollEvery)
+		})
 		guard.Go("factory/github-poll", func() {
 			defer close(done)
 			token := func(ctx context.Context) string {

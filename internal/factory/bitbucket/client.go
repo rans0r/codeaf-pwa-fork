@@ -39,7 +39,7 @@ const pagesMost = 20
 
 // tokenScopes are the Atlassian API token scopes the connector needs, named in
 // the error a refused credential produces so a person knows what to grant.
-const tokenScopes = "read:repository:bitbucket, write:repository:bitbucket, read:pullrequest:bitbucket, write:pullrequest:bitbucket"
+const tokenScopes = "read:repository:bitbucket, write:repository:bitbucket, read:pullrequest:bitbucket, write:pullrequest:bitbucket, " + workspaceScope
 
 // API is what [Source] needs from Bitbucket Cloud. [Client] is the real one;
 // a test may fake it.

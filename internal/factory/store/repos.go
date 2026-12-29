@@ -30,6 +30,10 @@ type reposDoc struct {
 	// ([Store.RemoveRepo]) and has not connected since: off like any other,
 	// with its finished jobs kept on the queue as history.
 	Removed []string `json:"removed,omitempty"`
+	// Forges is the host of each repository that is not on GitHub, keyed by
+	// its lowercased `owner/name` ([Store.RepoForge]). A repository with no
+	// entry is GitHub's, as every repository was before Bitbucket.
+	Forges map[string]string `json:"forges,omitempty"`
 }
 
 // ReposPath is <root>/repos.json.
@@ -138,7 +142,7 @@ func (st *Store) SetRepos(repos []string) error {
 		for _, r := range CleanRepos(was.Repos) {
 			on[strings.ToLower(r)] = true
 		}
-		next := reposDoc{Schema: Schema, Repos: CleanRepos(repos)}
+		next := reposDoc{Schema: Schema, Repos: CleanRepos(repos), Forges: was.Forges}
 		// A repository connected again is no longer removed.
 		next.Removed = leaveOut(CleanRepos(was.Removed), next.Repos)
 		now := time.Now().UTC()
@@ -188,7 +192,7 @@ func (st *Store) RemoveRepo(repo string) error {
 		if err != nil {
 			return err
 		}
-		next := reposDoc{Schema: Schema, Repos: leaveOut(CleanRepos(was.Repos), []string{repo}), Removed: CleanRepos(append(leaveOut(was.Removed, []string{repo}), repo))}
+		next := reposDoc{Schema: Schema, Repos: leaveOut(CleanRepos(was.Repos), []string{repo}), Removed: CleanRepos(append(leaveOut(was.Removed, []string{repo}), repo)), Forges: was.Forges}
 		for k, at := range was.OnSince {
 			if k != key {
 				if next.OnSince == nil {
@@ -254,4 +258,94 @@ func CleanRepos(in []string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// RepoForge is the host repo is on: [factory.ForgeBitbucket] when it was
+// recorded as such ([Store.SetRepoForges]), else [factory.ForgeGitHub].
+func (st *Store) RepoForge(repo string) string {
+	d, _, err := st.readReposDoc()
+	if err == nil {
+		if forge := d.Forges[strings.ToLower(strings.TrimSpace(repo))]; forge != "" {
+			return forge
+		}
+	}
+	return factory.ForgeGitHub
+}
+
+// SetRepoForges records the host of each repository named, under the list's
+// own lock. GitHub is recorded by forgetting the entry, since a repository
+// with none is GitHub's.
+func (st *Store) SetRepoForges(forges map[string]string) error {
+	if st == nil {
+		return errors.New("factory store: no store")
+	}
+	for repo, forge := range forges {
+		if !RepoName(repo) {
+			return fmt.Errorf("factory store: %q is not owner/name", strings.TrimSpace(repo))
+		}
+		if !factory.KnownForge(forge) {
+			return fmt.Errorf("factory store: %q is not a host the factory knows", forge)
+		}
+	}
+	if err := os.MkdirAll(st.root, 0o700); err != nil {
+		return err
+	}
+	return st.underLock(filepath.Join(st.root, "repos.lock"), func() error {
+		next, _, err := st.readReposDoc()
+		if err != nil {
+			return err
+		}
+		next.Schema = Schema
+		for repo, forge := range forges {
+			key := strings.ToLower(strings.TrimSpace(repo))
+			if forge == factory.ForgeGitHub {
+				delete(next.Forges, key)
+				continue
+			}
+			if next.Forges == nil {
+				next.Forges = map[string]string{}
+			}
+			next.Forges[key] = forge
+		}
+		data, err := json.MarshalIndent(next, "", "  ")
+		if err != nil {
+			return err
+		}
+		return writeAtomic(st.ReposPath(), append(data, '\n'))
+	})
+}
+
+// GitHubRepos is the watched list without its repositories on other hosts:
+// what the GitHub poll asks GitHub about. A Bitbucket repository asked of
+// GitHub is a 404 every minute, or worse, a different repository of the
+// same name.
+func (st *Store) GitHubRepos() ([]string, error) {
+	d, kept, err := st.readReposDoc()
+	if err != nil || !kept {
+		return nil, err
+	}
+	var out []string
+	for _, repo := range CleanRepos(d.Repos) {
+		if d.Forges[strings.ToLower(repo)] == "" {
+			out = append(out, repo)
+		}
+	}
+	return out, nil
+}
+
+// OnBitbucket says whether the job publishes to Bitbucket: its folder's origin
+// is there ([factory.FolderOnBitbucket]), or its repository is watched as a
+// Bitbucket one.
+func (st *Store) OnBitbucket(it factory.Item) bool {
+	if factory.FolderOf(it) != "" {
+		return factory.FolderOnBitbucket(it)
+	}
+	repo := factory.RepoOf(it)
+	return repo != "" && st.RepoForge(repo) == factory.ForgeBitbucket
+}
+
+// RepoForgeAt is [Store.RepoForge] for the floor at root, read without opening
+// it, for a reader that knows only where a profile's floor lives.
+func RepoForgeAt(root, repo string) string {
+	return (&Store{root: root}).RepoForge(repo)
 }

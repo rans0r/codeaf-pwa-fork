@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/Agent-Field/codeaf/internal/factory"
+	"github.com/Agent-Field/codeaf/internal/factory/store"
 )
 
 const computerTrailer = "Factory-Approval: evt_0123abcd computer"
@@ -94,5 +95,36 @@ func TestAPublishWithNoPullRequestAPIPushesAndFinishesWithTheLink(t *testing.T) 
 	want := "pushed " + branch + " · open the pull request: https://bitbucket.org/acme/widget/pull-requests/new?source=" + branch
 	if last := done.Stream.Log[len(done.Stream.Log)-1].Text; !strings.Contains(last, want) {
 		t.Fatalf("last line = %q, want %q", last, want)
+	}
+}
+
+// A REPOSITORY WATCHED AS BITBUCKET'S PUBLISHES ON A COMPUTER APPROVAL, as a
+// folder on Bitbucket does. The worker runs on its own mirror of the job,
+// which knows nothing of which host each repository is on: that is the
+// floor's, and the runner asks the floor ([Options.OnBitbucket]).
+func TestAComputerApprovalPublishesABitbucketRepositoryJob(t *testing.T) {
+	g := newPublishRig(t, factory.Item{Num: 12, Kind: factory.KindIssue, Repo: "team/api", Title: "Fix it"})
+	floor, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := floor.SetRepos([]string{"team/api"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := floor.SetRepoForges(map[string]string{"team/api": factory.ForgeBitbucket}); err != nil {
+		t.Fatal(err)
+	}
+	g.r.opts.OnBitbucket = floor.OnBitbucket
+	mustGit(t, g.dir, "add", "ledger.go")
+	mustGit(t, g.dir, "commit", "-q", "-m", "approved work")
+	head := mustGit(t, g.dir, "rev-parse", "HEAD")
+	if err := g.st.Update(g.id, func(it *factory.Item) error { it.HeadCommit = head; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.Publish(g.id, computerTrailer+" "+head); err != nil {
+		t.Fatalf("Publish = %v, want a computer approval to publish a Bitbucket repository job", err)
+	}
+	if opened := g.settle(t); opened.State != factory.StateShipped || opened.PullRequest == nil {
+		t.Fatalf("publish = state %q status %+v pr %+v", opened.State, opened.PublishStatus, opened.PullRequest)
 	}
 }

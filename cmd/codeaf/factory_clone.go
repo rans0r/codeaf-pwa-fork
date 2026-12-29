@@ -12,6 +12,7 @@ import (
 
 	"github.com/Agent-Field/codeaf/internal/factory"
 	"github.com/Agent-Field/codeaf/internal/factory/api"
+	factorybitbucket "github.com/Agent-Field/codeaf/internal/factory/bitbucket"
 	factorygithub "github.com/Agent-Field/codeaf/internal/factory/github"
 	factoryrun "github.com/Agent-Field/codeaf/internal/factory/run"
 	"github.com/Agent-Field/codeaf/internal/factory/store"
@@ -97,6 +98,20 @@ func factoryCloneDoorVia(st *store.Store, token func(context.Context) string, vi
 		}
 		if entries, err := os.ReadDir(dir); err == nil && len(entries) > 0 {
 			return "", fmt.Errorf("could not clone %s · %s is in the way and is not a checkout", full, dir)
+		}
+		// A BITBUCKET REPOSITORY IS CLONED WITH THE PERSON'S OWN GIT, here
+		// and only here: a server runner's git door reaches GitHub alone.
+		if st.RepoForge(full) == factory.ForgeBitbucket {
+			if via != nil {
+				return "", fmt.Errorf("could not clone %s · a Bitbucket repository is cloned on the computer of the person who connected it", full)
+			}
+			if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+				return "", fmt.Errorf("could not clone %s · %v", full, err)
+			}
+			if err := factorybitbucket.Clone(ctx, full, dir); err != nil {
+				return "", fmt.Errorf("could not clone %s · %v", full, err)
+			}
+			return dir, st.SetCheckout(full, dir)
 		}
 		if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 			return "", fmt.Errorf("could not clone %s · %v", full, err)
@@ -256,8 +271,14 @@ func factoryCheckoutDoor(st *store.Store, dirs func(repo string) string, token f
 		if factory.IsFolderRepo(repo) {
 			return factory.CheckoutMissing, factory.NeedsCheckout{Repo: repo, Why: factory.FolderGoneWords}
 		}
-		if _, err := factoryCloneName(st, repo); err != nil {
+		full, err := factoryCloneName(st, repo)
+		if err != nil {
 			return factory.CheckoutMissing, factory.NeedsCheckout{Repo: repo, Why: factory.CheckoutNotOnGitHub}
+		}
+		// A Bitbucket repository is cloned with the person's own git, which
+		// needs no GitHub token.
+		if st.RepoForge(full) == factory.ForgeBitbucket {
+			return factory.CheckoutWillClone, nil
 		}
 		if token == nil || strings.TrimSpace(token(ctx)) == "" {
 			return factory.CheckoutMissing, factory.NeedsCheckout{Repo: repo, Why: factory.CheckoutNeedsGitHub}

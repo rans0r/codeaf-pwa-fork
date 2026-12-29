@@ -25,8 +25,8 @@ func (h *Handler) folderDoor() bool {
 }
 
 // localFolderApprover says the caller approves as the person at this
-// computer: a Personal factory with no forge login for them, a folder job at
-// one of its gates, and a caller that IS on this computer
+// computer: a Personal factory with no forge login for them, a folder job or
+// a job on a repository watched as Bitbucket's at one of its gates, and a caller that IS on this computer
 // ([Handler.onThisComputer]). No agent and no runner is ever this person. An
 // approval made this way is recorded as this computer's ([record.ActorComputer]).
 //
@@ -36,12 +36,18 @@ func (h *Handler) folderDoor() bool {
 // latter a Personal factory with GitHub not connected could start no folder
 // job that asked first or held at an approve step.
 func (h *Handler) localFolderApprover(r *http.Request, it factory.Item) bool {
-	if h.mode() != api.FactorySolo || factory.FolderOf(it) == "" {
+	if h.mode() != api.FactorySolo {
 		return false
 	}
-	// A folder on Bitbucket asks again after its pull request opens (a repair
-	// or mark-ready), and nobody but this computer can pass that either.
-	proof := it.State == factory.StateLanded && (factory.FolderWaitsForApproval(it) || it.Autonomy == factory.AutonomyManual && factory.FolderOnBitbucket(it))
+	// A job on Bitbucket, a folder or a repository watched as Bitbucket's, is
+	// this computer's to approve at every gate, its proof included and after
+	// its pull request opens: Bitbucket gives the factory no identity to
+	// approve under, and the approval publishes there.
+	bitbucket := h.config.Store != nil && h.config.Store.OnBitbucket(it)
+	if factory.FolderOf(it) == "" && !bitbucket {
+		return false
+	}
+	proof := it.State == factory.StateLanded && (bitbucket || factory.FolderWaitsForApproval(it))
 	gate := it.State != factory.StateLanded && (it.QKind == factory.QKindAskFirst || it.QKind == factory.QKindApprove)
 	if !proof && !gate {
 		return false

@@ -11,13 +11,27 @@ import (
 	factorygithub "github.com/Agent-Field/codeaf/internal/factory/github"
 	"github.com/Agent-Field/codeaf/internal/factory/publish"
 	factoryrun "github.com/Agent-Field/codeaf/internal/factory/run"
+	"github.com/Agent-Field/codeaf/internal/factory/store"
 	forge "github.com/Agent-Field/codeaf/internal/praf/github"
 )
 
 // factoryPublisher resolves credentials on the leased job's machine. Watching
 // repositories belongs to the server's poller, not to an assignee's checkout.
-func factoryPublisher(profileDir string) func(context.Context, factory.Item) (factoryrun.PublishTarget, error) {
-	return factoryPublisherWith(profileDir, func(token string) factorygithub.API { return forge.NewClient(token) })
+func factoryPublisher(st *store.Store, profileDir string) func(context.Context, factory.Item) (factoryrun.PublishTarget, error) {
+	return factoryPublisherOn(st, profileDir, func(token string) factorygithub.API { return forge.NewClient(token) })
+}
+
+// factoryPublisherOn is [factoryPublisherWith] for a floor's jobs: a job whose
+// repository the floor watches as Bitbucket's publishes to Bitbucket, as a
+// folder whose origin is there does, and every other job as before.
+func factoryPublisherOn(st *store.Store, profileDir string, client func(string) factorygithub.API) func(context.Context, factory.Item) (factoryrun.PublishTarget, error) {
+	github := factoryPublisherWith(profileDir, client)
+	return func(ctx context.Context, it factory.Item) (factoryrun.PublishTarget, error) {
+		if factory.FolderOf(it) == "" && st != nil && st.OnBitbucket(it) {
+			return factoryBitbucketTarget(ctx, profileDir, factory.RepoOf(it))
+		}
+		return github(ctx, it)
+	}
 }
 
 // publishNeedsGitHub is a publish refused for its GitHub connection, coded so
@@ -83,8 +97,9 @@ func factoryPublishTarget(ctx context.Context, it factory.Item, api factorygithu
 	return factoryrun.PublishTarget{Source: factorygithub.New(api, []string{repo}, nil), Push: factoryrun.GitPush(git), Git: git}, nil
 }
 
-// factoryBitbucketTarget is the publish target of a folder whose origin is
-// the Bitbucket repository repo (workspace/slug).
+// factoryBitbucketTarget is the publish target of a job on the Bitbucket
+// repository repo (workspace/slug): one watched as Bitbucket's, or a folder
+// whose origin is there.
 //
 // THE PUSH IS THE PERSON'S OWN GIT, exactly as `git push` from their terminal:
 // their ssh key, credential helper and settings, never a token of codeaf's.
@@ -93,8 +108,9 @@ func factoryPublishTarget(ctx context.Context, it factory.Item, api factorygithu
 // connected the push is the whole publish, and the job finishes with the
 // page where the person opens the pull request.
 //
-// NO PERSON IS CHECKED against the account, unlike GitHub's: a folder job is
-// a personal factory's, approved at this computer ([factory.FolderOnBitbucket]).
+// NO PERSON IS CHECKED against the account, unlike GitHub's: a job on
+// Bitbucket is a personal factory's, approved at this computer
+// ([store.Store.OnBitbucket]).
 func factoryBitbucketTarget(ctx context.Context, profileDir, repo string) (factoryrun.PublishTarget, error) {
 	git := factoryrun.ExecGit{}
 	var source factory.Source = factorybitbucket.NewLinkSource(repo)

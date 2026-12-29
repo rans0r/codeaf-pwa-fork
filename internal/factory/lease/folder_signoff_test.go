@@ -149,6 +149,41 @@ func TestApprovingABitbucketFolderJobQueuesItsPublish(t *testing.T) {
 	}
 }
 
+// A REPOSITORY WATCHED AS BITBUCKET'S IS APPROVED AT THIS COMPUTER and
+// publishes, as a folder on Bitbucket does; a GitHub repository's job still
+// refuses such an approval.
+func TestApprovingABitbucketRepositoryJobQueuesItsPublish(t *testing.T) {
+	f := setup(t)
+	if err := f.store.SetRepos([]string{"team/api"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.SetRepoForges(map[string]string{"team/api": factory.ForgeBitbucket}); err != nil {
+		t.Fatal(err)
+	}
+	it, _ := f.running(t)
+	if err := f.store.Update(it.ID, func(x *factory.Item) error {
+		x.Repo, x.Product = "team/api", ""
+		x.State = factory.StateLanded
+		x.Proof = []factory.Claim{{Text: "true passes", OK: true}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	history, err := record.Open(f.store, record.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := history.Append(context.Background(), record.Event{Kind: record.Approved, Job: it.ID, Actor: record.Actor{Kind: record.ActorComputer}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lease.NewDoors(f.desk).SignOff(it.ID, false); err != nil {
+		t.Fatalf("sign-off = %v, want the Bitbucket repository job queued to publish", err)
+	}
+	if queued, _ := f.store.Get(it.ID); queued.State == factory.StateShipped || queued.PublishStatus == nil {
+		t.Fatalf("approved Bitbucket repository job = state %q status %+v, want a publish queued", queued.State, queued.PublishStatus)
+	}
+}
+
 // A BITBUCKET FOLDER JOB KEEPS ITS GATES AFTER ITS PULL REQUEST OPENS. A
 // repair pushed to the open pull request, or its mark-ready, is approved at
 // this computer like the first publish: there is still no forge login here to

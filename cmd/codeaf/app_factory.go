@@ -365,6 +365,7 @@ func (h *appFactoryHost) readLoops() {
 	h.loopsOn = true
 	h.afterRead = h.intakeFor(h.floor).Once
 	h.startJiraLocked(h.afterRead)
+	h.startBitbucketFollowLocked()
 	h.loops.Add(2)
 	guard.Go("app/factory triage", func() { defer h.loops.Done(); runFactoryTriage(h.ctx, h.floor, h.intakeFor) })
 	guard.Go("app/factory poll", func() {
@@ -379,6 +380,17 @@ func (h *appFactoryHost) readLoops() {
 		if source != nil {
 			factorygithub.Poll(h.ctx, source, h.floor, factoryPollEvery, factoryPollLog, factoryAfterPoll(h.intakeFor(h.floor)))
 		}
+	})
+}
+
+// startBitbucketFollowLocked starts following the factory's pull requests on
+// Bitbucket beside the GitHub poll ([followBitbucket]); closing the host
+// stops it with the other loops.
+func (h *appFactoryHost) startBitbucketFollowLocked() {
+	h.loops.Add(1)
+	guard.Go("app/factory bitbucket follow", func() {
+		defer h.loops.Done()
+		followBitbucket(h.ctx, h.floor, h.profile, factoryPollEvery)
 	})
 }
 
@@ -399,6 +411,7 @@ func (h *appFactoryHost) pollLoop() {
 	h.loopsOn = true
 	h.afterRead = h.routeAndPickUp
 	h.startJiraLocked(h.routeAndPickUp)
+	h.startBitbucketFollowLocked()
 	h.loops.Add(1)
 	guard.Go("app/factory poll", func() {
 		defer h.loops.Done()

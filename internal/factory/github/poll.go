@@ -122,7 +122,8 @@ func PollOnce(ctx context.Context, src factory.Source, st *store.Store, cursor s
 	if real, ok := src.(*Source); ok {
 		st.SetTierResolver(real.ResolveTier)
 	}
-	repos, err := st.Repos()
+	// Only GitHub's repositories: one on Bitbucket is not GitHub's to read.
+	repos, err := st.GitHubRepos()
 	if err != nil {
 		return cursor, err
 	}
@@ -507,7 +508,7 @@ func sourceReads(reads []store.SourceRead) []factory.SourceRead {
 // SourceFacts is the github row of the floor's sources, and whether there is
 // one.
 func SourceFacts(st *store.Store, now time.Time) (factory.SourceInfo, bool) {
-	repos, err := st.Repos()
+	repos, err := st.GitHubRepos()
 	if err != nil || len(repos) == 0 {
 		return factory.SourceInfo{}, false
 	}
