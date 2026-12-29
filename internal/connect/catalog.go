@@ -61,6 +61,10 @@ const (
 	carryHeader = "header"
 	carryQuery  = "query"
 	carryBasic  = "basic"
+	// carryBearerOrBasic is a hand-written service's (bitbucket.go): a key
+	// alone is a bearer token, and a name and key written name:key are the
+	// older pair. No catalog service is read as this.
+	carryBearerOrBasic = "bearer_or_basic"
 )
 
 // carry is how one service wants its key attached.

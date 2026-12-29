@@ -90,6 +90,12 @@ type Config struct {
 	// GitHubToken supplies the local profile credential only on a solo host.
 	GitHubToken func(context.Context) string
 
+	// Bitbucket is the client the Bitbucket connector signs on a solo host,
+	// nil while it is not connected (internal/connect/bitbucket.go). Open a
+	// pull request on a folder whose origin is on bitbucket.org opens it
+	// with this; nil offers it nowhere.
+	Bitbucket func(context.Context) *http.Client
+
 	// Mode is solo or team; an unset mode follows the host access configuration.
 	Mode string
 	// LoopbackTrust is optional because solo hosts and team hosts have different defaults.

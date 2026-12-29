@@ -631,8 +631,15 @@ func (d *Doors) SignOff(id int, edited bool) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		folder := factory.FolderWaitsForApproval(*it)
-		if run.LocalApproval(trailer) && !folder {
+		// A FOLDER ON BITBUCKET PUBLISHES rather than landing where it is, and
+		// may do so on an approval made at this computer
+		// ([factory.FolderOnBitbucket] says why), before its pull request
+		// opens and after: a repair or mark-ready has no forge login here to
+		// approve it either. Every other job keeps the rule that such an
+		// approval publishes nothing.
+		bitbucket := factory.FolderOnBitbucket(*it)
+		folder := factory.FolderWaitsForApproval(*it) && !bitbucket
+		if run.LocalApproval(trailer) && !folder && !bitbucket {
 			return false, run.ErrLocalApproval
 		}
 		if !run.ValidTrailer(trailer) && !run.LocalApproval(trailer) {

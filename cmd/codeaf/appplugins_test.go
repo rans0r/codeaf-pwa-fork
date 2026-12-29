@@ -110,7 +110,9 @@ func TestAppPluginsListKeyCheckability(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := `"key_checkable":false`
-		if plugin.ID == "breezy" || plugin.ID == "monaco" {
+		// Bitbucket is hand-written beside the catalog and checks a key
+		// against Bitbucket itself (internal/connect/bitbucket.go).
+		if plugin.ID == "breezy" || plugin.ID == "monaco" || plugin.ID == connect.BitbucketID {
 			want = `"key_checkable":true`
 			checkable++
 		}
@@ -118,8 +120,8 @@ func TestAppPluginsListKeyCheckability(t *testing.T) {
 			t.Errorf("%s: missing %s", plugin.ID, want)
 		}
 	}
-	if keys != 99 || checkable != 2 {
-		t.Fatalf("keys = %d, checkable = %d; want 99 and 2", keys, checkable)
+	if keys != 100 || checkable != 3 {
+		t.Fatalf("keys = %d, checkable = %d; want 100 and 3", keys, checkable)
 	}
 }
 

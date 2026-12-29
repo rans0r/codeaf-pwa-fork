@@ -71,6 +71,12 @@ func (h *Handler) routes(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, http.StatusUnprocessableEntity, why)
 		return
 	}
+	// A folder is a place on this computer, so only a Personal factory may
+	// route work to one, as only it may create a folder job ([Handler.folderJob]).
+	if h.mode() != api.FactorySolo && slices.ContainsFunc(clean, func(rule route.Rule) bool { return factory.IsFolderRepo(rule.Then.Repo) }) {
+		h.fail(w, http.StatusUnprocessableEntity, factory.FolderOnlyPersonalWords)
+		return
+	}
 	// A rule that sends to a team names one this organization keeps.
 	teams, err := h.config.Store.Teams()
 	if h.failed(w, err) {

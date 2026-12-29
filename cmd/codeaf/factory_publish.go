@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/Agent-Field/codeaf/internal/factory"
+	factorybitbucket "github.com/Agent-Field/codeaf/internal/factory/bitbucket"
 	factorygithub "github.com/Agent-Field/codeaf/internal/factory/github"
 	"github.com/Agent-Field/codeaf/internal/factory/publish"
 	factoryrun "github.com/Agent-Field/codeaf/internal/factory/run"
@@ -46,6 +47,11 @@ func otherAccountWords(person, login string) string {
 // factoryPublisherWith lets the real client reach a fake forge in acceptance.
 func factoryPublisherWith(profileDir string, client func(string) factorygithub.API) func(context.Context, factory.Item) (factoryrun.PublishTarget, error) {
 	return func(ctx context.Context, it factory.Item) (factoryrun.PublishTarget, error) {
+		if dir := factory.FolderOf(it); dir != "" {
+			if repo := factory.FolderBitbucket(ctx, dir); repo != "" {
+				return factoryBitbucketTarget(ctx, profileDir, repo)
+			}
+		}
 		token, _ := factorygithub.TokenAt(ctx, profileDir)
 		if token == "" {
 			return factoryrun.PublishTarget{}, publishNeedsGitHub(publish.CodeGitHubNotConnected, notConnectedWords(it.Person()))
@@ -75,4 +81,25 @@ func factoryPublishTarget(ctx context.Context, it factory.Item, api factorygithu
 		return factoryrun.PublishTarget{}, errors.New("publishing requires the job's repository as owner/name")
 	}
 	return factoryrun.PublishTarget{Source: factorygithub.New(api, []string{repo}, nil), Push: factoryrun.GitPush(git), Git: git}, nil
+}
+
+// factoryBitbucketTarget is the publish target of a folder whose origin is
+// the Bitbucket repository repo (workspace/slug).
+//
+// THE PUSH IS THE PERSON'S OWN GIT, exactly as `git push` from their terminal:
+// their ssh key, credential helper and settings, never a token of codeaf's.
+// The pull request is opened by the Bitbucket connector's account (Settings ›
+// Connectors › Bitbucket, or codeaf factory bitbucket connect). With none
+// connected the push is the whole publish, and the job finishes with the
+// page where the person opens the pull request.
+//
+// NO PERSON IS CHECKED against the account, unlike GitHub's: a folder job is
+// a personal factory's, approved at this computer ([factory.FolderOnBitbucket]).
+func factoryBitbucketTarget(ctx context.Context, profileDir, repo string) (factoryrun.PublishTarget, error) {
+	git := factoryrun.ExecGit{}
+	var source factory.Source = factorybitbucket.NewLinkSource(repo)
+	if client := factoryBitbucketClient(ctx, profileDir); client != nil {
+		source = factorybitbucket.NewSource(factorybitbucket.Over(client), []string{repo})
+	}
+	return factoryrun.PublishTarget{Source: source, Push: factoryrun.GitPush(git), Git: git}, nil
 }

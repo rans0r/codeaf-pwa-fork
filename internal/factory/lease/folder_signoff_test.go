@@ -3,6 +3,7 @@ package lease_test
 import (
 	"context"
 	"errors"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -104,5 +105,81 @@ func TestALocalApprovalNeverPublishesARepositoryJob(t *testing.T) {
 				t.Fatalf("sign-off = %v; local approval %v", err, tc.local)
 			}
 		})
+	}
+}
+
+// A FOLDER ON BITBUCKET PUBLISHES ON APPROVAL. Its approval made at this
+// computer queues the job for a worker to push and open the pull request with
+// the Bitbucket account connected here, instead of landing it on its local
+// branch; the trailer still says computer.
+func TestApprovingABitbucketFolderJobQueuesItsPublish(t *testing.T) {
+	folder := t.TempDir()
+	for _, args := range [][]string{{"init", "-q"}, {"remote", "add", "origin", "https://bitbucket.org/acme/widget.git"}} {
+		if out, err := exec.Command("git", append([]string{"-C", folder}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	f := setup(t)
+	it, _ := f.running(t)
+	if err := f.store.Update(it.ID, func(x *factory.Item) error {
+		x.Repo, x.Product = folder, ""
+		x.Autonomy = factory.AutonomyManual
+		x.State = factory.StateLanded
+		x.Proof = []factory.Claim{{Text: "true passes", OK: true}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	history, err := record.Open(f.store, record.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := history.Append(context.Background(), record.Event{Kind: record.Approved, Job: it.ID, Actor: record.Actor{Kind: record.ActorComputer}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lease.NewDoors(f.desk).SignOff(it.ID, false); err != nil {
+		t.Fatalf("sign-off = %v, want the Bitbucket folder job queued to publish", err)
+	}
+	queued, err := f.store.Get(it.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if queued.State == factory.StateShipped || queued.PublishStatus == nil {
+		t.Fatalf("approved Bitbucket folder job = state %q status %+v, want a publish queued", queued.State, queued.PublishStatus)
+	}
+}
+
+// A BITBUCKET FOLDER JOB KEEPS ITS GATES AFTER ITS PULL REQUEST OPENS. A
+// repair pushed to the open pull request, or its mark-ready, is approved at
+// this computer like the first publish: there is still no forge login here to
+// approve as, so refusing the computer's approval would hold it forever.
+func TestABitbucketFolderJobWithAPullRequestIsStillApprovedHere(t *testing.T) {
+	folder := t.TempDir()
+	for _, args := range [][]string{{"init", "-q"}, {"remote", "add", "origin", "git@bitbucket.org:acme/widget.git"}} {
+		if out, err := exec.Command("git", append([]string{"-C", folder}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	f := setup(t)
+	it, _ := f.running(t)
+	if err := f.store.Update(it.ID, func(x *factory.Item) error {
+		x.Repo, x.Product = folder, ""
+		x.Autonomy = factory.AutonomyManual
+		x.State = factory.StateLanded
+		x.PullRequest = &factory.PullRequest{Number: 7, URL: "https://bitbucket.org/acme/widget/pull-requests/7", State: factory.PROpen}
+		x.Proof = []factory.Claim{{Text: "true passes", OK: true}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	history, err := record.Open(f.store, record.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := history.Append(context.Background(), record.Event{Kind: record.Approved, Job: it.ID, Actor: record.Actor{Kind: record.ActorComputer}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lease.NewDoors(f.desk).SignOff(it.ID, false); err != nil {
+		t.Fatalf("sign-off = %v, want this computer's approval to publish to the open Bitbucket pull request", err)
 	}
 }
