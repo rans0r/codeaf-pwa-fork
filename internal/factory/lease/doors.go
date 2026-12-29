@@ -631,13 +631,13 @@ func (d *Doors) SignOff(id int, edited bool) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		// A FOLDER ON BITBUCKET PUBLISHES rather than landing where it is, and
-		// may do so on an approval made at this computer
-		// ([factory.FolderOnBitbucket] says why), before its pull request
-		// opens and after: a repair or mark-ready has no forge login here to
-		// approve it either. Every other job keeps the rule that such an
-		// approval publishes nothing.
-		bitbucket := factory.FolderOnBitbucket(*it)
+		// A JOB ON BITBUCKET PUBLISHES, a folder on Bitbucket rather than
+		// landing where it is, and may do so on an approval made at this
+		// computer, before its pull request opens and after (a repair or
+		// mark-ready): Bitbucket gives the factory no identity to approve
+		// under ([store.Store.OnBitbucket]). Every other job keeps the rule
+		// that such an approval publishes nothing.
+		bitbucket := d.desk.store.OnBitbucket(*it)
 		folder := factory.FolderWaitsForApproval(*it) && !bitbucket
 		if run.LocalApproval(trailer) && !folder && !bitbucket {
 			return false, run.ErrLocalApproval

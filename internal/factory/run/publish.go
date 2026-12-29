@@ -149,10 +149,10 @@ func (r *Runner) Publish(id int, trailer string) error {
 	}
 	trailer = strings.TrimSpace(trailer)
 	if LocalApproval(trailer) {
-		// Only a folder on Bitbucket publishes on an approval made at this
-		// computer ([factory.FolderOnBitbucket] says why).
+		// Only a job on Bitbucket publishes on an approval made at this
+		// computer ([store.Store.OnBitbucket]).
 		it, err := r.opts.Store.Get(id)
-		if err != nil || !factory.FolderOnBitbucket(it) {
+		if err != nil || !r.opts.Store.OnBitbucket(it) {
 			return ErrLocalApproval
 		}
 	} else if !ValidTrailer(trailer) {

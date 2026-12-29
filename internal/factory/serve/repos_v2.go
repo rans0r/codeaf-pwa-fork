@@ -191,6 +191,9 @@ func (h *Handler) setRepos(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, http.StatusUnprocessableEntity, "watched must be an array of repository names")
 		return
 	}
+	if h.failed(w, h.markBitbucketRepos(r.Context(), *body.Watched)) {
+		return
+	}
 	var turnedOn []string
 	if !h.changeRepos(w, r, body.Stop, func(repos []string) []string {
 		turnedOn = added(repos, *body.Watched)

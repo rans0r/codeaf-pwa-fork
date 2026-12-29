@@ -511,8 +511,9 @@ workspace or repository access token connects alone. Make the
 token at `https://id.atlassian.com/manage-profile/security/api-tokens` with
 **Create API token with scopes** (a token made without scopes is refused),
 choose Bitbucket, then `read:repository:bitbucket`,
-`write:repository:bitbucket`, `read:pullrequest:bitbucket` and
-`write:pullrequest:bitbucket`. Bitbucket is asked first whose token it is,
+`write:repository:bitbucket`, `read:pullrequest:bitbucket`,
+`write:pullrequest:bitbucket` and `read:workspace:bitbucket` (which lists
+your repositories in factory setup). Bitbucket is asked first whose token it is,
 and a token it refuses (`401 Unauthorized`) is not kept; a token it knows but
 that lacks the user scope still connects.
 

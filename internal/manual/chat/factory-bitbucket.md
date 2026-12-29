@@ -1,9 +1,35 @@
 # Bitbucket pull requests from the factory
 
-## Bitbucket pull requests — a folder whose origin is on bitbucket.org, Jira to Bitbucket
+## Bitbucket repositories in factory setup — set up the factory without GitHub, the step still called GitHub
+
+With Bitbucket connected (see "connect Bitbucket"), **Set up the Factory**
+needs no GitHub. The step the setup calls **GitHub** shows your Bitbucket
+account and moves on to **Repositories** by itself; its name stays GitHub.
+Repositories lists every repository in your Bitbucket workspaces, beside any
+GitHub ones. Choose them, then for each pick an existing checkout (its
+`origin` must be that repository on bitbucket.org) or let setup clone it with
+your own git. Setup reads no issues from a Bitbucket repository; its work
+comes from Jira, through a routing rule such as
+`then: {repo: my-workspace/api, start: ask}`.
+
+The factory's **Repositories** page offers your Bitbucket repositories too,
+and one turned on there is watched as Bitbucket's. Listing them needs the
+token's `read:workspace:bitbucket` scope; without it the listing is refused
+with "the API token may need the read:workspace:bitbucket scope to list your
+workspaces".
+
+A job on a Bitbucket repository runs in a worktree of its checkout like any
+repository job. Its start, plan, steps and proof are approved at this
+computer, since Bitbucket gives the factory no identity to approve under, and
+approving the proof publishes it to Bitbucket as below. A Bitbucket
+repository with no checkout yet is cloned with your own git when its first
+job starts.
+
+## Bitbucket pull requests — a Bitbucket repository or a folder whose origin is on bitbucket.org, Jira to Bitbucket
 
 The factory can finish a job as a pull request on Bitbucket Cloud. It does so
-for a job on a folder on this computer whose `origin` remote is on
+for a job on a Bitbucket repository the factory watches, and for a job on a
+folder on this computer whose `origin` remote is on
 bitbucket.org (`https://bitbucket.org/<workspace>/<repo>.git` or
 `git@bitbucket.org:<workspace>/<repo>.git`). Jira can feed that folder: a
 routing rule may name the folder as its repository, for example
@@ -65,14 +91,16 @@ the page Bitbucket offers after any push. The job is done; codeaf does not
 follow that pull request, read its builds or merge it. Connect Bitbucket
 before approving to have it opened and followed.
 
-## what Bitbucket support cannot do — Data Center, repository jobs, required approvals
+## what Bitbucket support cannot do — Data Center, Bitbucket issues, organizations, required approvals
 
 - **Bitbucket Cloud only.** Bitbucket Data Center or Server (an origin under
   `/scm/` or on your own host) is not recognized, and such a folder lands on
   its local branch as before.
-- **Folder jobs only.** The factory does not watch Bitbucket repositories,
-  read their issues or clone them; the job runs in your own checkout.
-- **Only Manual publishes on approval.** A folder job in another mode
+- **No Bitbucket issues.** The factory reads no issues from a Bitbucket
+  repository; Jira or another feed sends it work.
+- **This computer only.** Bitbucket repositories belong to a Personal
+  factory; an organization's runners cannot clone or push them.
+- **Only Manual publishes on approval** for a folder job. A folder job in another mode
   finishes on its local branch; Open a pull request then opens one.
 - **Required approvals are not read.** Bitbucket keeps them in branch
   restrictions, which need an admin's token, so Bitbucket enforces them when

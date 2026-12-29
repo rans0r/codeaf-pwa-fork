@@ -10,6 +10,7 @@ import (
 
 	"github.com/Agent-Field/codeaf/internal/connect"
 	factorybitbucket "github.com/Agent-Field/codeaf/internal/factory/bitbucket"
+	"github.com/Agent-Field/codeaf/internal/factory/store"
 )
 
 // factoryBitbucketConnect proves an email and API token with Bitbucket and
@@ -124,4 +125,22 @@ func runFactoryBitbucket(ctx context.Context, profileDir string, args []string) 
 		return nil
 	}
 	return wrongCall("use codeaf factory bitbucket connect, status or disconnect")
+}
+
+// followBitbucket follows the factory's pull requests on Bitbucket until ctx
+// ends, once every `every` ([factorybitbucket.FollowOpened]), so a merge, a
+// close, a check or a review made on Bitbucket reaches its job as GitHub's do
+// after each GitHub poll. With no Bitbucket account connected here a pass
+// reads nothing, and connecting one is noticed at the next pass.
+func followBitbucket(ctx context.Context, st *store.Store, profileDir string, every time.Duration) {
+	for {
+		if client := factoryBitbucketClient(ctx, profileDir); client != nil {
+			_ = factorybitbucket.FollowOpened(ctx, factorybitbucket.NewSource(factorybitbucket.Over(client), nil), st)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(every):
+		}
+	}
 }

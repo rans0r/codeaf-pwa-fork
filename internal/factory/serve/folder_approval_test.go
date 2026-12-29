@@ -152,6 +152,32 @@ func TestAFolderJobStartsWithoutGitHub(t *testing.T) {
 	}
 }
 
+// A JOB ON A REPOSITORY WATCHED AS BITBUCKET'S IS APPROVED FROM THIS
+// COMPUTER: Bitbucket gives the factory no identity to approve under, so the
+// person at this computer approves, as for a folder. A caller on another
+// machine is still refused.
+func TestABitbucketRepositoryJobIsApprovedOnThisComputer(t *testing.T) {
+	f := personalWithoutGitHub(t)
+	if err := f.st.SetRepos([]string{"team/api"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.SetRepoForges(map[string]string{"team/api": factory.ForgeBitbucket}); err != nil {
+		t.Fatal(err)
+	}
+	it := f.landedForApproval(t, "team/api")
+	if w := keyedRequest(f.h, fmt.Sprintf("/v1/jobs/%d/approve", it.ID), `{"commit":"`+approvedHead+`"}`, "approve-bitbucket"); w.Code != 200 {
+		t.Fatalf("approve = %d %s", w.Code, w.Body)
+	}
+	approved, err := f.st.Get(it.ID)
+	if err != nil || approved.Approval == nil || !approved.Approval.Local {
+		t.Fatalf("approval = %+v, %v; want this computer's", approved.Approval, err)
+	}
+	far := f.landedForApproval(t, "team/api")
+	if r := keyedRequestFrom(f.h, "192.0.2.1:1234", fmt.Sprintf("/v1/jobs/%d/approve", far.ID), `{"commit":"`+approvedHead+`"}`, "approve-far"); r.Code == 200 {
+		t.Fatalf("a caller on another machine approved a Bitbucket repository job: %s", r.Body)
+	}
+}
+
 // A BITBUCKET FOLDER JOB'S PROOF IS STILL THIS COMPUTER'S TO APPROVE ONCE ITS
 // PULL REQUEST IS OPEN: a repair or mark-ready asks again, and with no forge
 // login here nobody else could pass it.

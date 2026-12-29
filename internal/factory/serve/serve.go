@@ -361,6 +361,9 @@ type Handler struct {
 	// never held over the event append or any network call.
 	reposMu   sync.Mutex
 	reposRead reposReader
+	// bitbucketList is the last listing of the Bitbucket repositories the
+	// repositories page offers ([Handler.bitbucketRepos]).
+	bitbucketList bitbucketList
 
 	jobsMu     sync.Mutex
 	jobsTimer  *time.Timer
@@ -1195,6 +1198,7 @@ func (h *Handler) repos(w http.ResponseWriter, r *http.Request) {
 	if h.failed(w, err) {
 		return
 	}
+	available = h.withBitbucketRepos(r.Context(), available)
 	if watched == nil {
 		watched = []string{}
 	}

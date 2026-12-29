@@ -96,3 +96,27 @@ func TestAPublishWithNoPullRequestAPIPushesAndFinishesWithTheLink(t *testing.T) 
 		t.Fatalf("last line = %q, want %q", last, want)
 	}
 }
+
+// A REPOSITORY WATCHED AS BITBUCKET'S PUBLISHES ON A COMPUTER APPROVAL, as a
+// folder on Bitbucket does.
+func TestAComputerApprovalPublishesABitbucketRepositoryJob(t *testing.T) {
+	g := newPublishRig(t, factory.Item{Num: 12, Kind: factory.KindIssue, Repo: "team/api", Title: "Fix it"})
+	if err := g.st.SetRepos([]string{"team/api"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.st.SetRepoForges(map[string]string{"team/api": factory.ForgeBitbucket}); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, g.dir, "add", "ledger.go")
+	mustGit(t, g.dir, "commit", "-q", "-m", "approved work")
+	head := mustGit(t, g.dir, "rev-parse", "HEAD")
+	if err := g.st.Update(g.id, func(it *factory.Item) error { it.HeadCommit = head; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.Publish(g.id, computerTrailer+" "+head); err != nil {
+		t.Fatalf("Publish = %v, want a computer approval to publish a Bitbucket repository job", err)
+	}
+	if opened := g.settle(t); opened.State != factory.StateShipped || opened.PullRequest == nil {
+		t.Fatalf("publish = state %q status %+v pr %+v", opened.State, opened.PublishStatus, opened.PullRequest)
+	}
+}

@@ -231,3 +231,14 @@ func FolderPROffered(it Item, github string) bool {
 	return FolderOf(it) != "" && it.State == StateShipped && it.DoneHow == "" && it.PullRequest == nil &&
 		it.FolderPR == nil && strings.TrimSpace(it.HeadCommit) != "" && WorkBranch(it) != "" && RepoName(github)
 }
+
+// The hosts a watched repository may be on. GitHub is the floor: a
+// repository nobody recorded a host for is GitHub's, as every repository was
+// before Bitbucket ([store.Store.RepoForge]).
+const (
+	ForgeGitHub    = "github"
+	ForgeBitbucket = "bitbucket"
+)
+
+// KnownForge says whether forge is a host the factory publishes to.
+func KnownForge(forge string) bool { return forge == ForgeGitHub || forge == ForgeBitbucket }

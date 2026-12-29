@@ -31,8 +31,9 @@ const (
 // a trigger a second lowercase word after one colon (`inbox:ops`).
 var sourceName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,39}(:[a-z0-9][a-z0-9._/-]{0,63})?$`)
 
-// repoName is owner/name as GitHub spells one.
-var repoName = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$`)
+// repoName is owner/name as GitHub or Bitbucket spells one: a Bitbucket
+// workspace may hold an underscore, and be longer than a GitHub owner.
+var repoName = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,61})/[A-Za-z0-9._-]{1,100}$`)
 
 // reservedSources are the floor's own origins. AN ENTRY MAY NOT CLAIM ONE: a
 // job whose Origin is `github` would be taken for an issue the forge reported
@@ -41,6 +42,7 @@ var reservedSources = map[string]bool{
 	string(factory.OriginForge):    true,
 	string(factory.OriginTerminal): true,
 	string(factory.OriginChat):     true,
+	factory.ForgeBitbucket:         true,
 }
 
 // priorityWords maps every priority an entry may carry to the word the floor

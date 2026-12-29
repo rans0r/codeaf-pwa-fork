@@ -101,7 +101,14 @@ func (st *Store) repositoryIdentities() (repositoryIDs, error) {
 	return ids, nil
 }
 
-func githubRemoteName(remote string) string { return factory.GitHubRemoteName(remote) }
+// githubRemoteName is the repository a checkout's origin names, on GitHub or
+// on Bitbucket: a checkout kept under a short name is found by either.
+func githubRemoteName(remote string) string {
+	if full := factory.GitHubRemoteName(remote); full != "" {
+		return full
+	}
+	return factory.BitbucketRemoteName(remote)
+}
 
 // canonicalItem preserves unknown local jobs until their identity can be
 // resolved. Product is the owner on older forge jobs, independent of checkout.

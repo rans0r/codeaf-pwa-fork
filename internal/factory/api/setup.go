@@ -46,6 +46,9 @@ type SetupRepo struct {
 	ResumesAt         *time.Time `json:"resumes_at"`
 	Clone             string     `json:"clone" jsonschema:"enum=missing,enum=cloning,enum=found,enum=skipped,enum=failed"`
 	CloneError        *string    `json:"clone_error"`
+	// Forge is the host the repository is on: "bitbucket", or empty for
+	// GitHub, which every repository was before Bitbucket.
+	Forge string `json:"forge,omitempty" jsonschema:"enum=bitbucket"`
 }
 type FactorySetupRequest struct {
 	ID      string   `json:"id,omitempty"`
