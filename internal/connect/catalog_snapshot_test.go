@@ -109,8 +109,9 @@ func project(t *testing.T, info *ampsdk.ProviderInfo) *ampcatalog.ProviderInfo {
 // init ordering or to Register that a catalog-only test would sail past.
 //
 // The numbers are the census taken at this wave's merge base and are meant to
-// be hard to change by accident: 99 keyed services from the catalog, 31
-// browser services, 130 in all. GitHub made it 31 on 2026-11-15 (github.go).
+// be hard to change by accident: 99 keyed services from the catalog and
+// Bitbucket's hand-written one (bitbucket.go, 2026-12-29), 31 browser
+// services, 131 in all. GitHub made it 31 on 2026-11-15 (github.go).
 func TestRegistryStillHoldsEveryService(t *testing.T) {
 	byAuth := map[string]int{}
 	browser := []string{}
@@ -123,8 +124,8 @@ func TestRegistryStillHoldsEveryService(t *testing.T) {
 	}
 	sort.Strings(browser)
 
-	if got := byAuth[AuthKey]; got != 99 {
-		t.Errorf("keyed services registered: %d, want 99", got)
+	if got := byAuth[AuthKey]; got != 100 {
+		t.Errorf("keyed services registered: %d, want 100", got)
 	}
 	wantBrowser := []string{
 		"airtable", "atlassian", "buildkite", "calendly", "canva", "circleci",
@@ -136,7 +137,7 @@ func TestRegistryStillHoldsEveryService(t *testing.T) {
 	if !reflect.DeepEqual(browser, wantBrowser) {
 		t.Errorf("browser services registered: %v, want %v", browser, wantBrowser)
 	}
-	if got := len(Registered()); got != 130 {
-		t.Errorf("services registered: %d, want 130", got)
+	if got := len(Registered()); got != 131 {
+		t.Errorf("services registered: %d, want 131", got)
 	}
 }

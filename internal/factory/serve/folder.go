@@ -8,6 +8,7 @@ import (
 
 	"github.com/Agent-Field/codeaf/internal/factory"
 	"github.com/Agent-Field/codeaf/internal/factory/api"
+	factorybitbucket "github.com/Agent-Field/codeaf/internal/factory/bitbucket"
 	factorygithub "github.com/Agent-Field/codeaf/internal/factory/github"
 	"github.com/Agent-Field/codeaf/internal/factory/run"
 	forge "github.com/Agent-Field/codeaf/internal/praf/github"
@@ -24,14 +25,23 @@ func (h *Handler) folderDoor() bool {
 }
 
 // localFolderApprover says the caller approves as the person at this
-// computer: a Personal factory with no forge login for them, a Manual folder
-// job waiting for its PROOF's approval (a start, plan or step approval still
-// needs a forge handle), and a caller that IS on this computer
+// computer: a Personal factory with no forge login for them, a folder job at
+// one of its gates, and a caller that IS on this computer
 // ([Handler.onThisComputer]). No agent and no runner is ever this person. An
-// approval made this way is recorded as this computer's ([record.ActorComputer])
-// and lands the job on its local branch; no publish door accepts it.
+// approval made this way is recorded as this computer's ([record.ActorComputer]).
+//
+// The gates are a Manual folder job's PROOF, which lands it on its local
+// branch (a folder on Bitbucket publishes, [factory.FolderOnBitbucket]), and
+// its start, plan and step approvals, which publish nothing. Without the
+// latter a Personal factory with GitHub not connected could start no folder
+// job that asked first or held at an approve step.
 func (h *Handler) localFolderApprover(r *http.Request, it factory.Item) bool {
-	if h.mode() != api.FactorySolo || it.State != factory.StateLanded || !factory.FolderWaitsForApproval(it) {
+	if h.mode() != api.FactorySolo || factory.FolderOf(it) == "" {
+		return false
+	}
+	proof := it.State == factory.StateLanded && factory.FolderWaitsForApproval(it)
+	gate := it.State != factory.StateLanded && (it.QKind == factory.QKindAskFirst || it.QKind == factory.QKindApprove)
+	if !proof && !gate {
 		return false
 	}
 	if _, agent := agentCallOf(r); agent || r.Context().Value(workerKey{}) != nil {
@@ -102,23 +112,41 @@ func (h *Handler) folderGitHub(ctx context.Context, it factory.Item) string {
 	return gh
 }
 
+// folderBitbucket is the Bitbucket repository a finished folder job could
+// open a pull request on right now: its folder's origin on bitbucket.org, and
+// only while the Bitbucket connector is connected here; "" otherwise.
+func (h *Handler) folderBitbucket(ctx context.Context, it factory.Item) string {
+	dir := factory.FolderOf(it)
+	if dir == "" || !h.folderDoor() || h.config.Bitbucket == nil {
+		return ""
+	}
+	bb := factory.FolderBitbucket(ctx, dir)
+	if bb == "" || h.config.Bitbucket(ctx) == nil {
+		return ""
+	}
+	return bb
+}
+
 // folderCan says on a folder job's read whether "Open a pull request" goes
-// now ([factory.FolderPROffered]). Only a finished folder job without one
-// asks git anything, so a queue of ordinary jobs reads nothing more.
+// now ([factory.FolderPROffered]), on GitHub or on Bitbucket. Only a finished
+// folder job without one asks git anything, so a queue of ordinary jobs reads
+// nothing more.
 func (h *Handler) folderCan(job *api.Job, it factory.Item) {
 	if factory.FolderOf(it) == "" || !factory.FolderPROffered(it, "owner/name") {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	job.Can.OpenPR = factory.FolderPROffered(it, h.folderGitHub(ctx, it))
+	job.Can.OpenPR = factory.FolderPROffered(it, h.folderGitHub(ctx, it)) || factory.FolderPROffered(it, h.folderBitbucket(ctx, it))
 }
 
 // openFolderPR is POST /v1/jobs/{id}/open_pr, "Open a pull request" on a
-// finished folder job: its branch is pushed to the folder's GitHub remote
-// with the person's GitHub connection, never with force and without
-// changing the folder's own checkout or settings, and a draft pull request
-// is opened from it into the default branch, its body the job's proof. The
+// finished folder job: its branch is pushed to the folder's origin, never
+// with force and without changing the folder's own checkout or settings, and
+// a draft pull request is opened from it into the default branch, its body
+// the job's proof. On GitHub the push and the pull request use the person's
+// GitHub connection; on Bitbucket the push is the person's own git and the
+// pull request the Bitbucket connector's account. The
 // job stays done; the pull request is kept on it as a receipt
 // ([factory.Item.FolderPR]). PRESSING IT IS THE PERSON'S CONSENT, and it is
 // offered only where it can work, so nothing here runs on its own.
@@ -132,21 +160,40 @@ func (h *Handler) openFolderPR(w http.ResponseWriter, r *http.Request, it factor
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 	defer cancel()
 	gh := h.folderGitHub(ctx, it)
-	if !factory.FolderPROffered(it, gh) {
+	bb := ""
+	if gh == "" {
+		bb = h.folderBitbucket(ctx, it)
+	}
+	if !factory.FolderPROffered(it, gh) && !factory.FolderPROffered(it, bb) {
 		why := "this job has no finished branch to open a pull request from"
-		if factory.FolderOf(it) != "" && gh == "" {
+		if factory.FolderOf(it) != "" && gh == "" && bb == "" {
 			why = factory.FolderNoGitHubWords
 		}
 		h.refuse(w, http.StatusConflict, why, "conflict", "", nil, factory.JobState(it))
 		return
 	}
-	token, _ := h.personGitHubToken(r)
-	if token == "" {
-		h.fail(w, http.StatusForbidden, "Sign in to GitHub before opening a pull request")
-		return
-	}
 	dir, branch := factory.FolderOf(it), factory.WorkBranch(it)
-	git := run.ExecGit{Token: func() string { return token }}
+	forgeItem := it
+	var (
+		git    run.ExecGit
+		source factory.Source
+		token  string
+	)
+	if gh != "" {
+		token, _ = h.personGitHubToken(r)
+		if token == "" {
+			h.fail(w, http.StatusForbidden, "Sign in to GitHub before opening a pull request")
+			return
+		}
+		git = run.ExecGit{Token: func() string { return token }}
+		httpClient := h.githubClient()
+		source = factorygithub.New(forge.NewClient(token).WithHTTPClient(&httpClient), []string{gh}, h.clock)
+		forgeItem.Repo, forgeItem.Product = gh, ""
+	} else {
+		// THE PERSON'S OWN GIT PUSHES TO BITBUCKET, as from their terminal;
+		// the connector's account opens the pull request.
+		source = factorybitbucket.NewSource(factorybitbucket.Over(h.config.Bitbucket(ctx)), []string{bb})
+	}
 	// THE PUSH NAMES BOTH ENDS AND SETS NOTHING: no upstream is recorded in
 	// the person's repository, and a remote branch that moved refuses it.
 	if out, err := git.Run(dir, "push", "origin", "refs/heads/"+branch+":refs/heads/"+branch); err != nil {
@@ -154,14 +201,12 @@ func (h *Handler) openFolderPR(w http.ResponseWriter, r *http.Request, it factor
 		if strings.TrimSpace(out) != "" {
 			why = strings.TrimSpace(out)
 		}
-		h.fail(w, http.StatusBadGateway, "could not push "+branch+": "+lastLineOf(strings.ReplaceAll(why, token, "…")))
+		if token != "" {
+			why = strings.ReplaceAll(why, token, "…")
+		}
+		h.fail(w, http.StatusBadGateway, "could not push "+branch+": "+lastLineOf(why))
 		return
 	}
-	httpClient := h.githubClient()
-	client := forge.NewClient(token).WithHTTPClient(&httpClient)
-	source := factorygithub.New(client, []string{gh}, h.clock)
-	forgeItem := it
-	forgeItem.Repo, forgeItem.Product = gh, ""
 	rcpt, err := source.Write(ctx, factory.Action{Verb: "pr", Item: forgeItem, Branch: branch, Body: run.PublishBody(it, ""), Draft: true})
 	if err != nil {
 		h.fail(w, http.StatusBadGateway, "could not open the pull request: "+err.Error())

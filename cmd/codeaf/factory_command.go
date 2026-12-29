@@ -52,9 +52,12 @@ func runFactory(args []string) error {
 	verb := "serve"
 	if len(args) > 0 {
 		switch args[0] {
-		case "serve", "steps", "convert", "token", "revoke", "revoke-sessions", "name", "add", "webhook":
+		case "serve", "steps", "convert", "token", "revoke", "revoke-sessions", "name", "add", "webhook", "bitbucket":
 			verb, args = args[0], args[1:]
 		}
+	}
+	if verb == "bitbucket" {
+		return runFactoryBitbucket(context.Background(), config.ProfileDir(), args)
 	}
 	if verb == "steps" {
 		flags := commandFlags("factory steps")
@@ -332,6 +335,7 @@ func startFactoryService(ctx context.Context, st *store.Store, seam factory.Seam
 		Push:          phonepush.FromEnvironment(),
 		FactoryMeter:  factoryMeter,
 		GitHubToken:   jobWrites.Token,
+		Bitbucket:     func(ctx context.Context) *http.Client { return factoryBitbucketClient(ctx, home.Dir()) },
 		LoopbackTrust: host.LoopbackTrust,
 
 		ProfileDir:     home.Dir(),

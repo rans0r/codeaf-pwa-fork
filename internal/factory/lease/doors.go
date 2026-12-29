@@ -632,7 +632,15 @@ func (d *Doors) SignOff(id int, edited bool) (bool, error) {
 			return false, err
 		}
 		folder := factory.FolderWaitsForApproval(*it)
-		if run.LocalApproval(trailer) && !folder {
+		// A FOLDER ON BITBUCKET PUBLISHES rather than landing where it is, and
+		// may do so on an approval made at this computer
+		// ([factory.FolderOnBitbucket] says why). Every other job keeps the
+		// rule that such an approval publishes nothing.
+		bitbucket := folder && factory.FolderOnBitbucket(*it)
+		if bitbucket {
+			folder = false
+		}
+		if run.LocalApproval(trailer) && !folder && !bitbucket {
 			return false, run.ErrLocalApproval
 		}
 		if !run.ValidTrailer(trailer) && !run.LocalApproval(trailer) {

@@ -48,8 +48,9 @@ const (
 	// FolderOnlyPersonalWords refuses a folder on an organization's factory.
 	FolderOnlyPersonalWords = "A folder on this computer can only be used in Personal. An organization's jobs run on the repositories it turned on."
 	// FolderNoGitHubWords refuses Open a pull request on a folder whose
-	// origin is not on GitHub, or with GitHub not connected.
-	FolderNoGitHubWords = "A pull request needs the folder to have a GitHub remote and GitHub to be connected."
+	// origin is on neither GitHub nor Bitbucket, or whose forge is not
+	// connected here.
+	FolderNoGitHubWords = "A pull request needs the folder's origin on GitHub or Bitbucket, and that one connected in Settings › Connectors."
 )
 
 // IsFolderRepo says repo is a folder on this computer: an absolute path.
@@ -73,6 +74,23 @@ func FolderOf(it Item) string {
 // folder job finishes where it lands, since nothing leaves the machine.
 func FolderWaitsForApproval(it Item) bool {
 	return FolderOf(it) != "" && it.PullRequest == nil && it.Autonomy == AutonomyManual
+}
+
+// FolderOnBitbucket says it is a folder job whose folder's `origin` is on
+// bitbucket.org.
+//
+// SUCH A JOB PUBLISHES. A folder job otherwise lands on its local branch,
+// because an approval made at this computer names no forge account and so may
+// publish nothing. For a folder on Bitbucket the person chose otherwise: the
+// approval made here publishes a pull request opened by the Bitbucket account
+// connected on this computer, and the approval's trailer still says
+// `computer`, so nobody reads it as a forge login's. GitHub keeps the rule.
+func FolderOnBitbucket(it Item) bool {
+	dir := FolderOf(it)
+	if dir == "" {
+		return false
+	}
+	return FolderBitbucket(context.Background(), dir) != ""
 }
 
 // FolderName is what a person calls the folder: its last part.
@@ -125,6 +143,43 @@ func FolderGitHub(ctx context.Context, dir string) string {
 		return ""
 	}
 	return GitHubRemoteName(strings.TrimSpace(string(out)))
+}
+
+// FolderBitbucket is the Bitbucket Cloud repository (`workspace/slug`, lower
+// case) the folder's `origin` names, "" when it has no origin or one not on
+// bitbucket.org. Like [FolderGitHub] it reads only the folder's own git
+// config, bounded to two seconds.
+func FolderBitbucket(ctx context.Context, dir string) string {
+	if !FolderHoldsRepo(dir) {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "git", gitpolicy.WithoutAutoMaintenance("-C", filepath.Clean(dir), "remote", "get-url", "origin")...).Output()
+	if err != nil {
+		return ""
+	}
+	return BitbucketRemoteName(strings.TrimSpace(string(out)))
+}
+
+// BitbucketRemoteName is the `workspace/slug` a git remote address names on
+// bitbucket.org, lower case, "" for any other host or shape. Bitbucket Cloud
+// addresses a repository as exactly two parts, as GitHub does, so the same
+// [RepoName] check holds; a Data Center address (`/scm/…`) is another host and
+// answers "".
+func BitbucketRemoteName(remote string) string {
+	if strings.HasPrefix(remote, "git@bitbucket.org:") {
+		remote = "ssh://git@bitbucket.org/" + strings.TrimPrefix(remote, "git@bitbucket.org:")
+	}
+	u, err := url.Parse(remote)
+	if err != nil || !strings.EqualFold(u.Hostname(), "bitbucket.org") {
+		return ""
+	}
+	full := strings.ToLower(strings.TrimSuffix(strings.TrimSuffix(strings.Trim(u.Path, "/"), ".git"), "/"))
+	if !RepoName(full) {
+		return ""
+	}
+	return full
 }
 
 // GitHubRemoteName is the `owner/name` a git remote address names on

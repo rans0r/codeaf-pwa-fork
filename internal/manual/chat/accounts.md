@@ -500,6 +500,29 @@ computer." and offers neither. `GH_TOKEN` or `GITHUB_TOKEN` in the shell counts 
 connected, and a disconnect says to unset it; without the sign-in application it is the
 terminal's only way in.
 
+## Connect Bitbucket — an Atlassian API token, email:token, the Factory's Bitbucket pull requests
+
+Bitbucket Cloud sits beside GitHub on the Connectors page as **Bitbucket**. It
+asks for two things: your **Atlassian email** in its own box, and the API
+token in the key box. Pasting `email:token` into the key box also works. A
+personal token without the email is refused with "Bitbucket did not accept the
+token without your Atlassian email · add the email and try again"; only a
+workspace or repository access token connects alone. Make the
+token at `https://id.atlassian.com/manage-profile/security/api-tokens` with
+**Create API token with scopes** (a token made without scopes is refused),
+choose Bitbucket, then `read:repository:bitbucket`,
+`write:repository:bitbucket`, `read:pullrequest:bitbucket` and
+`write:pullrequest:bitbucket`. Bitbucket is asked first whose token it is,
+and a token it refuses (`401 Unauthorized`) is not kept; a token it knows but
+that lacks the user scope still connects.
+
+It is the same connection the Factory opens its Bitbucket pull requests with,
+and `codeaf factory bitbucket connect --email <address>` keeps the same row
+from the terminal. Agents can call Bitbucket's API with it; anything that
+changes Bitbucket asks first. Pushing never uses it: the Factory pushes with
+your own git. The Atlassian connector (Jira and Confluence) does not connect
+Bitbucket.
+
 ## How MCP tool names are built, and how many can be armed
 
 A served tool is named **`<account id>_<the account's own name, folded>`**. Notion's

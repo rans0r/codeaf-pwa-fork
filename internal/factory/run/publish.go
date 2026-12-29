@@ -41,7 +41,8 @@ var trailerShape = regexp.MustCompile(`^Factory-Approval: evt_[0-9a-f]{8} (?:@[a
 
 // ErrLocalApproval is a publish citing an approval made on this computer
 // without GitHub ([factory.LocalRunnerHandle]): that approval only lands a
-// folder job on its local branch, and never publishes anything.
+// folder job on its local branch, and publishes nothing, except a folder on
+// Bitbucket's pull request ([factory.FolderOnBitbucket]).
 var ErrLocalApproval = errors.New("an approval made on this computer without GitHub lands a folder job locally and publishes nothing")
 
 // localTrailerShape is the trailer of an approval the record marks as made
@@ -50,9 +51,10 @@ var ErrLocalApproval = errors.New("an approval made on this computer without Git
 var localTrailerShape = regexp.MustCompile(`^Factory-Approval: evt_[0-9a-f]{8} computer(?: (?:[0-9a-f]{40}|[0-9a-f]{64}))?$`)
 
 // LocalApproval says trailer cites an approval made on this computer without
-// GitHub, which lands a folder job and may never publish ([ErrLocalApproval]).
-// It reads the record's mark, not a name. [ValidTrailer] refuses it, so every
-// publish that checks its consent refuses it too.
+// GitHub, which lands a folder job and publishes nothing but a folder on
+// Bitbucket's pull request ([ErrLocalApproval]). It reads the record's mark,
+// not a name. [ValidTrailer] refuses it, so every publish that checks its
+// consent refuses it unless it makes that one exception.
 func LocalApproval(trailer string) bool {
 	return localTrailerShape.MatchString(strings.TrimSpace(trailer))
 }
@@ -73,9 +75,12 @@ func TrailerHandle(trailer string) string {
 	return handle
 }
 
-// TrailerCommit is the exact approved head, absent on legacy receipts.
+// TrailerCommit is the exact approved head, absent on legacy receipts. An
+// approval made at this computer names its head the same way; only a folder
+// on Bitbucket may publish on one ([factory.FolderOnBitbucket]), and every
+// other publish refuses it before asking for its head.
 func TrailerCommit(trailer string) string {
-	if !ValidTrailer(trailer) {
+	if !ValidTrailer(trailer) && !LocalApproval(trailer) {
 		return ""
 	}
 	parts := strings.Fields(trailer)
@@ -144,9 +149,13 @@ func (r *Runner) Publish(id int, trailer string) error {
 	}
 	trailer = strings.TrimSpace(trailer)
 	if LocalApproval(trailer) {
-		return ErrLocalApproval
-	}
-	if !ValidTrailer(trailer) {
+		// Only a folder on Bitbucket publishes on an approval made at this
+		// computer ([factory.FolderOnBitbucket] says why).
+		it, err := r.opts.Store.Get(id)
+		if err != nil || !factory.FolderOnBitbucket(it) {
+			return ErrLocalApproval
+		}
+	} else if !ValidTrailer(trailer) {
 		return ErrNoApproval
 	}
 	lp := r.loop()
@@ -211,6 +220,21 @@ func (lp *floorLoop) publishRun(c *loopCtl, trailer string) {
 		})
 		if writeErr == nil && it.PullRequest != nil {
 			lp.tell(c.id, "PR update was not confirmed: "+loopFirstLine(err.Error())+". Follow PR has paused publication; review the recorded error before retrying.")
+		}
+		return
+	}
+	if receipt.link != "" {
+		if lp.r.opts.Store.Update(c.id, func(it *factory.Item) error {
+			it.State, it.DoneAt, it.PublishError = factory.StateShipped, now, ""
+			it.MarkPublishing("opened", "", "", now)
+			if receipt.note != "" {
+				loopSay(it, now, "said", receipt.note)
+			}
+			loopSay(it, now, "ok", pushedLinkWords(receipt.branch, receipt.link))
+			return nil
+		}) == nil {
+			lp.emit(c.id, "", EventShipped, "shipped")
+			lp.tell(c.id, pushedLinkWords(receipt.branch, receipt.link)+".")
 		}
 		return
 	}
@@ -282,10 +306,28 @@ func (lp *floorLoop) publishRun(c *loopCtl, trailer string) {
 	}
 }
 
+// PullRequestLinker is a source that cannot open a pull request itself but
+// can say where a person opens one: a Bitbucket repository on a computer with
+// no Bitbucket API connection. For it the push is the whole publish, and the
+// job finishes with the link instead of a pull request to follow. An empty
+// link means the source opens pull requests as any other does.
+type PullRequestLinker interface {
+	PullRequestLink(it factory.Item, branch string) string
+}
+
+// pushedLinkWords is the line a job finishes on when it was pushed and the
+// pull request is the person's to open.
+func pushedLinkWords(branch, link string) string {
+	return "pushed " + branch + " · open the pull request: " + link
+}
+
 // published is the receipt of the action actually taken on the forge.
 type published struct {
 	pr      *factory.PullRequest
 	comment string
+	// link is where a person opens the pull request themselves, when the
+	// source could open none ([PullRequestLinker]); branch is what was pushed.
+	link, branch string
 	// note is a line for the job about where the work went, "" when as expected.
 	note string
 }
@@ -503,6 +545,11 @@ func (r *Runner) publish(ctx context.Context, it factory.Item, trailer string) (
 	}
 	if err := r.publishBoundary(ctx, it.ID); err != nil {
 		return published{}, err
+	}
+	if linker, ok := src.(PullRequestLinker); ok {
+		if link := linker.PullRequestLink(it, pushed); link != "" {
+			return published{note: moved, link: link, branch: pushed}, nil
+		}
 	}
 	// Once sent, preserve the forge answer even when Stop cancels the run.
 	rcpt, err := src.Write(ctx, factory.Action{Verb: "pr", Item: it, Branch: pushed, Body: body, Draft: true, BeforeWrite: func(ctx context.Context) error { return r.publishBoundary(ctx, it.ID) }})

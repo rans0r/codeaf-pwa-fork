@@ -80,6 +80,9 @@ func (p *keyPlug) Account(context.Context, *http.Client) (string, error) { retur
 // A key never has a space in it, which is what makes the split safe.
 func (p *keyPlug) read(answer string) (string, string, error) {
 	parts := strings.Fields(answer)
+	if p.blank.name == "" && p.carry.kind == carryBearerOrBasic {
+		return p.pairOrToken(parts)
+	}
 	if p.blank.name == "" {
 		if len(parts) != 1 {
 			return "", "", fmt.Errorf("%s needs one key and nothing else", p.service.Name)
@@ -188,6 +191,12 @@ func (s signing) RoundTrip(request *http.Request) (*http.Response, error) {
 		out.URL.RawQuery = query.Encode()
 	case carryBasic:
 		out.SetBasicAuth(s.carry.pair(s.key))
+	case carryBearerOrBasic:
+		if strings.Contains(s.key, ":") {
+			out.SetBasicAuth(s.carry.pair(s.key))
+		} else {
+			out.Header.Set("Authorization", "Bearer "+s.key)
+		}
 	}
 	base := s.base
 	if base == nil {
@@ -271,6 +280,11 @@ func (m *Manager) ConnectKey(ctx context.Context, id string, key string) (Status
 	}
 	checked, err := holder.check(ctx, client)
 	if err != nil {
+		if plug, ok := holder.(*keyPlug); ok {
+			if words := plug.refusal(key, err); words != "" {
+				return Status{}, &KeyFailure{Kind: "refused", Words: words}
+			}
+		}
 		secret, _ := entry.secret(service.Name)
 		return Status{}, keyFailure("refused", fmt.Errorf("%s did not accept that key: %w", service.Name, err), secret)
 	}

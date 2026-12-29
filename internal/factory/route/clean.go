@@ -2,6 +2,7 @@ package route
 
 import (
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -107,10 +108,16 @@ func cleanRule(r Rule) (Rule, error) {
 	}
 	t.Priority = strings.ToLower(strings.TrimSpace(t.Priority))
 	t.Start = Start(strings.ToLower(strings.TrimSpace(string(t.Start))))
-	if t.Repo != "" {
+	// THEN REPO MAY BE A FOLDER ON THIS COMPUTER, an absolute path, so a
+	// rule can send work to a checkout the factory knows by folder: one whose
+	// origin is on Bitbucket has no GitHub owner/name to name it by.
+	if t.Repo != "" && !factory.IsFolderRepo(t.Repo) {
 		if why := repoWrong(t.Repo); why != "" {
 			return r, fmt.Errorf("then repo %s", why)
 		}
+	}
+	if factory.IsFolderRepo(t.Repo) {
+		t.Repo = filepath.Clean(t.Repo)
 	}
 	if t.Priority != "" {
 		if why := priorityWrong(t.Priority); why != "" {

@@ -80,9 +80,7 @@ func TestAManualFolderJobIsApprovedOnThisComputerWithoutGitHub(t *testing.T) {
 
 // THIS COMPUTER IS WHERE THE REQUEST COMES FROM, NOT WHO HOLDS THE TOKEN. An
 // operator on another machine holding the factory's own token is still not
-// the person at this computer, and approves no folder job as them. And the
-// local approval is the proof's alone: a folder job held to ask before it
-// starts still needs a forge handle to be approved.
+// the person at this computer, and approves no folder job as them.
 func TestOnlyThisComputerApprovesAFolderJobsProofWithoutGitHub(t *testing.T) {
 	f := personalWithoutGitHub(t)
 	far := f.landedForApproval(t, t.TempDir())
@@ -94,7 +92,61 @@ func TestOnlyThisComputerApprovesAFolderJobsProofWithoutGitHub(t *testing.T) {
 		t.Fatalf("folder job after a remote operator's approve = %q %+v, want it still waiting", got.State, got.Approval)
 	}
 	start := f.create(t, factory.Item{Repo: t.TempDir(), Autonomy: factory.AutonomyManual, State: factory.StateNeedsYou, QKind: factory.QKindAskFirst, AskedFirstReason: "label: risky", Question: "start it?"})
-	if w := keyedRequest(f.h, fmt.Sprintf("/v1/jobs/%d/approve", start.ID), `{}`, "approve-start"); w.Code == 200 {
-		t.Fatalf("a folder job's start was approved as this computer: %s", w.Body)
+	if w := keyedRequestFrom(f.h, "192.0.2.1:1234", fmt.Sprintf("/v1/jobs/%d/approve", start.ID), `{}`, "approve-start-far", "Bearer "+config.AccessToken); w.Code == 200 {
+		t.Fatalf("a remote operator approved a folder job's start as this computer: %s", w.Body)
+	}
+}
+
+// EVERY GATE OF A FOLDER JOB IS THE PERSON AT THIS COMPUTER'S TO PASS. With
+// GitHub not connected a folder job held to ask before it starts, or at an
+// approve step for its plan, used to wait for a forge login nobody here had,
+// so a Personal factory without GitHub could start no job that asked. Such an
+// approval publishes nothing; it is recorded as this computer's, never a
+// login's. A repository job still needs a forge login.
+func TestAFolderJobsStartAndPlanAreApprovedOnThisComputerWithoutGitHub(t *testing.T) {
+	f := personalWithoutGitHub(t)
+	for _, c := range []struct {
+		name string
+		it   factory.Item
+	}{
+		{"start", factory.Item{Repo: t.TempDir(), Autonomy: factory.AutonomyManual, State: factory.StateNeedsYou, QKind: factory.QKindAskFirst, AskedFirstReason: "label: risky", Question: "start it?"}},
+		{"plan", factory.Item{Repo: t.TempDir(), Autonomy: factory.AutonomyManual, State: factory.StateNeedsYou, QKind: factory.QKindApprove, Question: "accept the plan?"}},
+	} {
+		job := f.create(t, c.it)
+		if w := keyedRequest(f.h, fmt.Sprintf("/v1/jobs/%d/approve", job.ID), `{}`, "approve-"+c.name); w.Code != 200 {
+			t.Fatalf("%s approve = %d %s", c.name, w.Code, w.Body)
+		}
+		got, err := f.st.Get(job.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Approval == nil || !got.Approval.Local || got.Approval.DecidedBy != factory.LocalRunnerHandle {
+			t.Fatalf("%s approval = %+v, want it this computer's", c.name, got.Approval)
+		}
+		f.clock.Add(int64(factory.ApprovalUndo))
+		checkJSON(t, verbRequest(f.h, "GET", "/v1/queue", ""), 200)
+		if got, _ = f.st.Get(job.ID); got.State == factory.StateNeedsYou {
+			t.Fatalf("%s approval did not take: state %q approval %+v", c.name, got.State, got.Approval)
+		}
+		trailer, err := f.rec.Trailer(context.Background(), job.ID)
+		if err != nil || !run.LocalApproval(trailer) {
+			t.Fatalf("%s receipt = %q, %v; want this computer's", c.name, trailer, err)
+		}
+	}
+	repo := f.create(t, factory.Item{Repo: "acme/api", Autonomy: factory.AutonomyManual, State: factory.StateNeedsYou, QKind: factory.QKindApprove, Question: "accept the plan?"})
+	if w := keyedRequest(f.h, fmt.Sprintf("/v1/jobs/%d/approve", repo.ID), `{}`, "approve-repo-plan"); w.Code == 200 {
+		t.Fatalf("a repository job's plan was approved with no forge login: %s", w.Body)
+	}
+}
+
+// A folder job made with GitHub not connected starts when the person at this
+// computer presses Run or Start now; neither asks for a forge login.
+func TestAFolderJobStartsWithoutGitHub(t *testing.T) {
+	for _, verb := range []string{"run", "start_now"} {
+		f := personalWithoutGitHub(t)
+		job := f.create(t, factory.Item{Repo: t.TempDir(), Title: "Tidy the readme", State: factory.StateNew})
+		if w := keyedRequest(f.h, fmt.Sprintf("/v1/jobs/%d/%s", job.ID, verb), `{}`, verb); w.Code/100 != 2 {
+			t.Fatalf("%s = %d %s", verb, w.Code, w.Body)
+		}
 	}
 }
