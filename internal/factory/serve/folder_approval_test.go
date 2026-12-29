@@ -3,6 +3,7 @@ package serve_test
 import (
 	"context"
 	"fmt"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -148,5 +149,25 @@ func TestAFolderJobStartsWithoutGitHub(t *testing.T) {
 		if w := keyedRequest(f.h, fmt.Sprintf("/v1/jobs/%d/%s", job.ID, verb), `{}`, verb); w.Code/100 != 2 {
 			t.Fatalf("%s = %d %s", verb, w.Code, w.Body)
 		}
+	}
+}
+
+// A BITBUCKET FOLDER JOB'S PROOF IS STILL THIS COMPUTER'S TO APPROVE ONCE ITS
+// PULL REQUEST IS OPEN: a repair or mark-ready asks again, and with no forge
+// login here nobody else could pass it.
+func TestABitbucketFolderJobWithAPullRequestIsApprovedOnThisComputer(t *testing.T) {
+	f := personalWithoutGitHub(t)
+	dir := t.TempDir()
+	for _, args := range [][]string{{"init", "-q"}, {"remote", "add", "origin", "https://bitbucket.org/acme/widget.git"}} {
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	it := f.create(t, factory.Item{Repo: dir, Autonomy: factory.AutonomyManual, State: factory.StateLanded, HeadCommit: approvedHead,
+		PullRequest: &factory.PullRequest{Number: 7, URL: "https://bitbucket.org/acme/widget/pull-requests/7", State: factory.PROpen},
+		Proof:       []factory.Claim{{Text: "true passes", OK: true}},
+		Stream:      &factory.Stream{Log: []factory.LogLine{{Text: "branch: factory/1-tidy"}}}})
+	if w := keyedRequest(f.h, fmt.Sprintf("/v1/jobs/%d/approve", it.ID), `{"commit":"`+approvedHead+`"}`, "approve-bb-pr"); w.Code != 200 {
+		t.Fatalf("approve = %d %s, want this computer to approve the Bitbucket folder job", w.Code, w.Body)
 	}
 }

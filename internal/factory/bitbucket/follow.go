@@ -260,13 +260,13 @@ func readProblem(area string, err error) factory.PRReadProblem {
 	switch {
 	case errors.As(err, &ae):
 		switch {
-		case ae.Status == 401:
+		case ae.StatusCode == 401:
 			p.Code, p.Summary = "authentication", "Bitbucket authentication must be restored to read PR "+area+"."
-		case ae.Status == 429 || ae.Status >= 500:
+		case ae.StatusCode == 429 || ae.StatusCode >= 500:
 			p.Code, p.Retryable, p.Summary = "transient", true, "Bitbucket temporarily could not provide PR "+area+"; monitoring will retry."
-		case ae.Status == 403:
+		case ae.StatusCode == 403:
 			p.Code, p.Summary = "access_denied", "Bitbucket denied access to PR "+area+"; check the API token's scopes."
-		case ae.Status == 404:
+		case ae.StatusCode == 404:
 			p.Code, p.Summary = "unavailable", "Bitbucket did not expose PR "+area+"; access or capability needs checking."
 		}
 	case errors.As(err, &ne), errors.Is(err, context.DeadlineExceeded):

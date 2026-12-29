@@ -19,3 +19,11 @@ so a Jira project can feed a Bitbucket checkout. Bitbucket Data Center, required
 approvals and review comments are not read. Also adds
 contrib/pwa/install-macos-app.sh, which swaps a build into an installed
 WorkAF.app as its codeaf sidecar.
+
+Every git the factory starts now also tells ssh to ask nothing (an askpass
+that declines, SSH_ASKPASS_REQUIRE=force), so a passphrase or unknown host
+key fails a push at once instead of holding it; the person's core.sshCommand
+and their own SSH_ASKPASS are kept. A merge Bitbucket queues (202) is waited
+on through its task status and never recorded as merged before it is; a
+rebase merge is sent as rebase_fast_forward. An organization factory refuses
+a routing rule that names a folder.

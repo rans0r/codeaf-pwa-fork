@@ -110,7 +110,7 @@ func (g ExecGit) Run(dir string, args ...string) (string, error) {
 func (g ExecGit) RunContext(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", gitpolicy.WithoutAutoMaintenance(append([]string{"-C", dir}, args...)...)...)
 	cmd.WaitDelay = 5 * time.Second
-	cmd.Env = append(g.env(), "GIT_TERMINAL_PROMPT=0")
+	cmd.Env = gitpolicy.NoPrompt(g.env())
 	out, err := cmd.CombinedOutput()
 	text := strings.TrimSpace(string(out))
 	if err != nil {

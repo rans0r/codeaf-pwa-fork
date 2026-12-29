@@ -351,7 +351,7 @@ func TestMergeRefusesWhenTheHeadMoved(t *testing.T) {
 }
 
 func TestMergeSendsTheMappedStrategy(t *testing.T) {
-	for method, want := range map[string]any{"merge": "merge_commit", "squash": "squash", "rebase": "fast_forward", "": nil} {
+	for method, want := range map[string]any{"merge": "merge_commit", "squash": "squash", "rebase": "rebase_fast_forward", "": nil} {
 		f := newFake(t)
 		f.json("GET", repoPath+"/pullrequests/9", 200, pullPayload(9, "OPEN", false))
 		f.commitRoutes()
@@ -512,7 +512,7 @@ func TestAPIErrorSurfacesTheMessageAndNeverTheToken(t *testing.T) {
 		t.Fatalf("the token leaked: %q", msg)
 	}
 	var apiErr *bitbucket.APIError
-	if !errors.As(err, &apiErr) || apiErr.Status != 403 {
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != 403 {
 		t.Errorf("want an *APIError with status 403, got %T %v", err, err)
 	}
 }

@@ -8,14 +8,16 @@ bitbucket.org (`https://bitbucket.org/<workspace>/<repo>.git` or
 `git@bitbucket.org:<workspace>/<repo>.git`). Jira can feed that folder: a
 routing rule may name the folder as its repository, for example
 `then: {repo: /Users/me/code/widget, start: ask}`, so a Jira project's
-tickets become jobs there ("send a Jira project to a repository").
+tickets become jobs there ("send a Jira project to a repository"). Only a
+Personal factory takes such a rule; an organization's refuses it.
 
 Such a job holds for approval in Manual like any folder job. Approving it at
 this computer publishes instead of landing it on its local branch: the job's
 branch is pushed to the folder's `origin` (never forced, your checkout
 untouched) and a draft pull request is opened into the repository's main
 branch by the account of the Bitbucket connector. The commit's approval line
-reads `computer`. GitHub folders keep their rule.
+reads `computer`. Later approvals on the open pull request, such as a repair
+or marking it ready, are also this computer's. GitHub folders keep their rule.
 
 After that the job follows the pull request like a GitHub one: its build
 statuses, approvals, conflicts and merge, and a Jira ticket gets the same
@@ -30,8 +32,9 @@ Every push to Bitbucket is your own git, exactly as `git push` in a terminal
 in that folder: your ssh key for a `git@bitbucket.org:` origin, your
 credential helper (such as the macOS keychain) for an https one. codeaf adds
 no token of its own. It cannot answer a prompt, so a key with a passphrase
-must be in your ssh agent, and an https origin needs a credential your helper
-already keeps. A push git refuses fails the publish with git's own words and
+must be in your ssh agent, the host must already be in your known hosts, and
+an https origin needs a credential your helper already keeps; a question ssh
+would ask fails at once rather than waiting. Your `core.sshCommand` is kept. A push git refuses fails the publish with git's own words and
 a Retry.
 
 ## connect Bitbucket — Settings › Connectors › Bitbucket, codeaf factory bitbucket connect

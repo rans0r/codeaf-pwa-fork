@@ -39,7 +39,9 @@ func (h *Handler) localFolderApprover(r *http.Request, it factory.Item) bool {
 	if h.mode() != api.FactorySolo || factory.FolderOf(it) == "" {
 		return false
 	}
-	proof := it.State == factory.StateLanded && factory.FolderWaitsForApproval(it)
+	// A folder on Bitbucket asks again after its pull request opens (a repair
+	// or mark-ready), and nobody but this computer can pass that either.
+	proof := it.State == factory.StateLanded && (factory.FolderWaitsForApproval(it) || it.Autonomy == factory.AutonomyManual && factory.FolderOnBitbucket(it))
 	gate := it.State != factory.StateLanded && (it.QKind == factory.QKindAskFirst || it.QKind == factory.QKindApprove)
 	if !proof && !gate {
 		return false
@@ -196,7 +198,7 @@ func (h *Handler) openFolderPR(w http.ResponseWriter, r *http.Request, it factor
 	}
 	// THE PUSH NAMES BOTH ENDS AND SETS NOTHING: no upstream is recorded in
 	// the person's repository, and a remote branch that moved refuses it.
-	if out, err := git.Run(dir, "push", "origin", "refs/heads/"+branch+":refs/heads/"+branch); err != nil {
+	if out, err := git.RunContext(ctx, dir, "push", "origin", "refs/heads/"+branch+":refs/heads/"+branch); err != nil {
 		why := err.Error()
 		if strings.TrimSpace(out) != "" {
 			why = strings.TrimSpace(out)

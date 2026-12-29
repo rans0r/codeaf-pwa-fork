@@ -183,9 +183,9 @@ type Comment struct {
 
 // APIError is a refusal Bitbucket answered, with its own message and detail.
 type APIError struct {
-	Status  int
-	Message string
-	Detail  string
+	StatusCode int
+	Message    string
+	Detail     string
 }
 
 func (e *APIError) Error() string {
@@ -197,8 +197,8 @@ func (e *APIError) Error() string {
 			b.WriteString(" (" + e.Detail + ")")
 		}
 	}
-	fmt.Fprintf(&b, " [HTTP %d]", e.Status)
-	if e.Status == http.StatusUnauthorized || e.Status == http.StatusForbidden {
+	fmt.Fprintf(&b, " [HTTP %d]", e.StatusCode)
+	if e.StatusCode == http.StatusUnauthorized || e.StatusCode == http.StatusForbidden {
 		b.WriteString(". Check the Bitbucket API token and its scopes: " + tokenScopes + ".")
 	}
 	return b.String()
@@ -392,17 +392,45 @@ func (c *Client) Diff(ctx context.Context, workspace, slug string, id int) (stri
 	return text, err
 }
 
-// Merge merges the pull request. Bitbucket answers 202 for a merge it carries
-// out in the background; that answer names no merge commit yet, and the next
-// follow reads the pull request merged.
+// mergePollEvery and mergeWaitLimit pace the wait for a merge Bitbucket
+// carries out in the background. A merge queue can hold one far longer than
+// the limit; the follow then reads the pull request merged when it is.
+var (
+	mergePollEvery = 3 * time.Second
+	mergeWaitLimit = 2 * time.Minute
+)
+
+// ErrMergePending is a merge Bitbucket accepted and has not finished within
+// the wait: it may still land, so it is never reported as done or as refused.
+var ErrMergePending = errors.New("bitbucket accepted the merge and has not finished it yet; the pull request is read again until it is merged")
+
+// mergeTask is the merge task-status answer: PENDING until the merge is done,
+// then SUCCESS with the merged pull request. A merge that failed is an error.
+type mergeTask struct {
+	TaskStatus  string    `json:"task_status"`
+	MergeResult *pullJSON `json:"merge_result"`
+}
+
+// Merge merges the pull request and returns it merged. Bitbucket answers 202,
+// with the task-status address in Location, for a merge that outlasts its own
+// timeout or joins a merge queue; Merge polls that task rather than report a
+// merge that has not happened, since a background merge can still fail.
 func (c *Client) Merge(ctx context.Context, workspace, slug string, id int, strategy string) (Pull, error) {
 	body := map[string]any{"close_source_branch": false}
 	if strategy != "" {
 		body["merge_strategy"] = strategy
 	}
 	var raw pullJSON
-	if err := c.call(ctx, http.MethodPost, pullPath(workspace, slug, id)+"/merge", body, &raw); err != nil {
+	status, header, err := c.exchange(ctx, http.MethodPost, pullPath(workspace, slug, id)+"/merge", body, &raw)
+	if err != nil {
 		return Pull{}, err
+	}
+	if status == http.StatusAccepted {
+		done, err := c.awaitMerge(ctx, header.Get("Location"))
+		if err != nil {
+			return Pull{}, err
+		}
+		raw = *done
 	}
 	p := raw.pull()
 	// The merge has happened; a merge commit that cannot be widened is kept
@@ -411,6 +439,32 @@ func (c *Client) Merge(ctx context.Context, workspace, slug string, id int, stra
 		p.MergeCommit = full
 	}
 	return p, nil
+}
+
+// awaitMerge polls a merge task until Bitbucket says it succeeded, refuses it,
+// or the wait runs out.
+func (c *Client) awaitMerge(ctx context.Context, task string) (*pullJSON, error) {
+	if task == "" {
+		return nil, ErrMergePending
+	}
+	deadline := time.Now().Add(mergeWaitLimit)
+	for {
+		var t mergeTask
+		if err := c.call(ctx, http.MethodGet, task, nil, &t); err != nil {
+			return nil, err
+		}
+		if strings.EqualFold(t.TaskStatus, "SUCCESS") && t.MergeResult != nil {
+			return t.MergeResult, nil
+		}
+		if time.Now().After(deadline) {
+			return nil, ErrMergePending
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ErrMergePending
+		case <-time.After(mergePollEvery):
+		}
+	}
 }
 
 // Comment posts body as a comment on the pull request.
@@ -565,6 +619,13 @@ func (c *Client) pages(ctx context.Context, first string, each func(json.RawMess
 // address under it) and decodes the answer into out: JSON, or the raw text
 // when out is a *string.
 func (c *Client) call(ctx context.Context, method, endpoint string, in, out any) error {
+	_, _, err := c.exchange(ctx, method, endpoint, in, out)
+	return err
+}
+
+// exchange is call that also returns the answer's status and headers, for the
+// few answers whose meaning is carried there (a merge's 202 and Location).
+func (c *Client) exchange(ctx context.Context, method, endpoint string, in, out any) (int, http.Header, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, callTimeout)
@@ -578,13 +639,13 @@ func (c *Client) call(ctx context.Context, method, endpoint string, in, out any)
 	if in != nil {
 		raw, err := json.Marshal(in)
 		if err != nil {
-			return err
+			return 0, nil, err
 		}
 		body = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, addr, body)
 	if err != nil {
-		return err
+		return 0, nil, err
 	}
 	if c.Token != "" {
 		req.SetBasicAuth(c.Email, c.Token)
@@ -599,12 +660,12 @@ func (c *Client) call(ctx context.Context, method, endpoint string, in, out any)
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return c.scrub(err)
+		return 0, nil, c.scrub(err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
 	if err != nil {
-		return c.scrub(err)
+		return 0, nil, c.scrub(err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		var e struct {
@@ -614,19 +675,19 @@ func (c *Client) call(ctx context.Context, method, endpoint string, in, out any)
 			} `json:"error"`
 		}
 		_ = json.Unmarshal(raw, &e)
-		return &APIError{Status: resp.StatusCode, Message: c.redact(e.Error.Message), Detail: c.redact(e.Error.Detail)}
+		return resp.StatusCode, resp.Header, &APIError{StatusCode: resp.StatusCode, Message: c.redact(e.Error.Message), Detail: c.redact(e.Error.Detail)}
 	}
 	if text, ok := out.(*string); ok {
 		*text = string(raw)
-		return nil
+		return resp.StatusCode, resp.Header, nil
 	}
 	if out == nil || len(bytes.TrimSpace(raw)) == 0 {
-		return nil
+		return resp.StatusCode, resp.Header, nil
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
-		return fmt.Errorf("bitbucket answered %s %s with something unreadable: %w", method, req.URL.Path, err)
+		return resp.StatusCode, resp.Header, fmt.Errorf("bitbucket answered %s %s with something unreadable: %w", method, req.URL.Path, err)
 	}
-	return nil
+	return resp.StatusCode, resp.Header, nil
 }
 
 // redact keeps the token out of any words Bitbucket echoes back.

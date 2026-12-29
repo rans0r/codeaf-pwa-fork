@@ -59,7 +59,7 @@ func (s *Source) wait(ctx context.Context, d time.Duration) error {
 func transient(err error) bool {
 	var api *APIError
 	if errors.As(err, &api) {
-		return api.Status == 429 || api.Status >= 500 && api.Status <= 599
+		return api.StatusCode == 429 || api.StatusCode >= 500 && api.StatusCode <= 599
 	}
 	var network net.Error
 	return errors.As(err, &network) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF)

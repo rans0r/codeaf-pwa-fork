@@ -161,13 +161,14 @@ func pullReceipt(p Pull, id int, url string) factory.Receipt {
 	return factory.Receipt{URL: firstOf(p.URL, url), ID: strconv.Itoa(id), Number: id}
 }
 
-// mergeStrategies maps the factory's merge methods to Bitbucket's. Bitbucket
-// has no rebase merge; fast_forward is the strategy that, like a rebase
-// merge, puts no merge commit on the base branch.
+// mergeStrategies maps the factory's merge methods to Bitbucket's.
+// rebase_fast_forward replays the branch's commits onto the base and puts no
+// merge commit there, as GitHub's rebase merge does; plain fast_forward would
+// fail whenever the base moved after the branch was cut.
 var mergeStrategies = map[string]string{
 	factory.MergeMethodMerge:  "merge_commit",
 	factory.MergeMethodSquash: "squash",
-	factory.MergeMethodRebase: "fast_forward",
+	factory.MergeMethodRebase: "rebase_fast_forward",
 }
 
 // mergePull merges the job's pull request at the commit the action names.

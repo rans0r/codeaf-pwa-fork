@@ -133,7 +133,10 @@ func NewPostExecutorWith(o PostOptions) Executor {
 			if err != nil {
 				return factory.StageResult{}, err
 			}
-			if LocalApproval(trailer) {
+			// This computer's approval names no forge login, so it posts only
+			// on Bitbucket, where it is the only approval a job can have
+			// ([factory.FolderOnBitbucket] says why).
+			if LocalApproval(trailer) && !factory.FolderOnBitbucket(it) {
 				return factory.StageResult{}, ErrLocalApproval
 			}
 			if verb == "pr" || verb == "comment" {
