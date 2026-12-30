@@ -26,13 +26,13 @@ Each of agy's steps shows in the thinking line as `▸ run_command …` or `▸ 
 
 Edits and commands run without asking. Pushing, opening or merging a pull request, releases and publishing (`git push`, `gh pr create`, `gh pr merge`, `gh release`, `npm publish`, `pnpm publish`, `cargo publish`) are refused.
 
-## What Antigravity cannot do in codeaf yet — codeaf tools, corrections, pictures, crew seats
+## What Antigravity cannot do in codeaf yet — codeaf tools, factory stage reports, context window, corrections, pictures, crew seats
 
-- **codeaf's own tools are not handed to agy.** It cannot propose a task, use the team tools or read this manual; it works with its own tools only.
+- **codeaf's own tools are not handed to agy.** It cannot propose a task, use the team tools or read this manual; it works with its own tools only. The one exception is a call codeaf requires, such as a factory stage's report (`stage_result`): that turn holds agy's answer to the call's schema, and the answer goes back as the call.
 - **A message typed into a running turn stops that turn** and starts a new one with your words; agy keeps what it had done.
 - **Pictures attached to a message are not passed on.**
 - **Crew seats and task models do not list Antigravity models yet.**
-- **Its models show no price and no context window**, because agy reports neither.
+- **Its models show no price and no context window**, because agy reports neither. codeaf measures how full a conversation is from what agy's last call read, and assumes a 128,000-token window, so a very long Antigravity conversation can be refused with `context needs shortening before sending` even though agy keeps the conversation itself. Start a new conversation, or a new job, when that happens.
 - **The effort setting does not reach it**; agy's model names carry their own tier, such as `-low` or `-high`.
 
 Titles and summaries on Antigravity each run one `agy -p` in plan mode, from an empty folder, so they change nothing.

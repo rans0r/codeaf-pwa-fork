@@ -17,6 +17,11 @@
 //   - `-p --output-format stream-json` prints NDJSON events: init, then
 //     step_update for each step (user_input, agent_response with text_delta,
 //     tool with tool_name and tool_info{parameters, output}), then result.
+//   - The closing usage is the WHOLE CONVERSATION's so far, every turn of it
+//     added up (a second turn of 22 output tokens after one of 39 closes on
+//     61); a step_update's usage is that one model call's.
+//   - `--json-schema <schema>` holds the final answer to the schema and adds
+//     structured_output, the parsed answer, to the closing result.
 //   - The prompt is an argument; print mode reads none from stdin.
 //   - Headless runs deny any permission they would have to ask for, so a turn
 //     carries its rules in --settings: `command(<prefix>)` matches a command
@@ -175,9 +180,14 @@ type Ask struct {
 // Answer is what one [Ask] or one turn came back with.
 type Answer struct {
 	Text string
+	// Structured is the answer parsed against the turn's [Turn.Schema], nil
+	// when the turn had none or agy gave none.
+	Structured json.RawMessage
 	// Conversation is agy's id for the conversation the answer belongs to.
 	Conversation string
-	// InputTokens counts every token read, cached or not.
+	// InputTokens counts every token read, cached or not, and OutputTokens
+	// every token written. For a turn both are the conversation's totals so
+	// far, as agy reports them, not the turn's alone.
 	InputTokens  int
 	OutputTokens int
 }
@@ -223,11 +233,12 @@ func Once(ctx context.Context, ask Ask) (Answer, error) {
 
 // result is agy's closing object, in both output formats.
 type result struct {
-	ConversationID string `json:"conversation_id"`
-	Status         string `json:"status"`
-	Response       string `json:"response"`
-	Error          string `json:"error"`
-	Usage          usage  `json:"usage"`
+	ConversationID string          `json:"conversation_id"`
+	Status         string          `json:"status"`
+	Response       string          `json:"response"`
+	Structured     json.RawMessage `json:"structured_output"`
+	Error          string          `json:"error"`
+	Usage          usage           `json:"usage"`
 }
 
 type usage struct {
@@ -244,8 +255,12 @@ func (r result) answer() (Answer, error) {
 	if r.Status != "SUCCESS" {
 		return Answer{}, fmt.Errorf("Antigravity: %s", firstLine(first(r.Error, r.Status, "the call failed")))
 	}
+	structured := r.Structured
+	if s := strings.TrimSpace(string(structured)); s == "" || s == "null" {
+		structured = nil
+	}
 	return Answer{
-		Text: strings.TrimSpace(r.Response), Conversation: r.ConversationID,
+		Text: strings.TrimSpace(r.Response), Structured: structured, Conversation: r.ConversationID,
 		InputTokens: r.Usage.read(), OutputTokens: r.Usage.OutputTokens + r.Usage.ThinkingTokens,
 	}, nil
 }
@@ -277,6 +292,9 @@ type Turn struct {
 	Env []string
 	// Allow and Deny are the turn's permission rules, in agy's spelling.
 	Allow, Deny []string
+	// Schema, when set, is a JSON schema the turn's final answer must meet;
+	// the parsed answer comes back as [Answer.Structured].
+	Schema string
 }
 
 // Step is one step_update of a turn.
@@ -313,6 +331,9 @@ func Args(turn Turn) []string {
 	}
 	if turn.Conversation != "" {
 		args = append(args, "--conversation", turn.Conversation)
+	}
+	if turn.Schema != "" {
+		args = append(args, "--json-schema", turn.Schema)
 	}
 	return args
 }

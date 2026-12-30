@@ -231,3 +231,105 @@ func TestPreferredFallsBackToTheFirstListedModel(t *testing.T) {
 		t.Fatalf("PreferredIn = %q", got)
 	}
 }
+
+var reportSchema = map[string]any{"type": "object", "properties": map[string]any{"done": map[string]any{"type": "boolean"}}, "required": []any{"done"}}
+
+var reportBelt = []any{
+	map[string]any{"type": "function", "function": map[string]any{"name": "bash", "parameters": map[string]any{}}},
+	map[string]any{"type": "function", "function": map[string]any{"name": "stage_result", "description": "Report this stage.", "parameters": reportSchema}},
+}
+
+// A FACTORY STAGE ENDS ONLY ON ITS REPORT TOOL, and codeaf's last word to a
+// stage that answered in prose is a request that requires that tool. agy cannot
+// be handed codeaf's tools, but it can be held to a schema, so the required
+// call is answered as agy's structured answer.
+func TestARequiredToolIsAnsweredAsAgysStructuredAnswer(t *testing.T) {
+	var turns []agyagent.Turn
+	run := func(_ context.Context, turn agyagent.Turn, on func(agyagent.Event)) (agyagent.Answer, error) {
+		turns = append(turns, turn)
+		on(agyagent.Event{Conversation: "conv-1"})
+		return agyagent.Answer{Text: `{"done":true}`, Structured: json.RawMessage(`{"done":true}`), Conversation: "conv-1", OutputTokens: 9}, nil
+	}
+	client := &http.Client{Transport: transport{run: run, dir: t.TempDir(), kept: filepath.Join(t.TempDir(), "kept.json")}}
+	response := post(t, client, map[string]any{
+		"model": "antigravity/gemini-helium-low", "tools": reportBelt,
+		"tool_choice": map[string]any{"type": "function", "function": map[string]any{"name": "stage_result"}},
+		"messages": []any{
+			map[string]any{"role": "user", "content": "scan the repository"},
+			map[string]any{"role": "assistant", "content": "Here are the findings."},
+			map[string]any{"role": "user", "content": "End by calling stage_result with your final result."},
+		},
+	})
+	deltas, _ := chunks(t, response)
+	var calls []any
+	content := ""
+	for _, d := range deltas {
+		if c, ok := d["tool_calls"].([]any); ok {
+			calls = append(calls, c...)
+		}
+		if c, ok := d["content"].(string); ok {
+			content += c
+		}
+	}
+	if len(calls) != 1 {
+		t.Fatalf("tool calls = %v (content %q), want the one required call", calls, content)
+	}
+	call := calls[0].(map[string]any)
+	function := call["function"].(map[string]any)
+	id, _ := call["id"].(string)
+	if function["name"] != "stage_result" || function["arguments"] != `{"done":true}` || id == "" || strings.HasPrefix(id, stepPrefix) {
+		t.Fatalf("call = %v, want stage_result with agy's answer under an id that is not one of agy's own steps", call)
+	}
+	if content != "" {
+		t.Fatalf("content = %q, want the call alone", content)
+	}
+	want, _ := json.Marshal(reportSchema)
+	if len(turns) != 1 || turns[0].Schema != string(want) {
+		t.Fatalf("turn schema = %q, want the tool's parameters %s", turns[0].Schema, want)
+	}
+	if !strings.Contains(turns[0].Prompt, "End by calling stage_result") || !strings.Contains(turns[0].Prompt, "stage_result") || !strings.Contains(turns[0].Prompt, "Report this stage.") {
+		t.Fatalf("prompt = %q, want the request and what the call is", turns[0].Prompt)
+	}
+}
+
+// What codeaf answers a call agy made through a schema is news to agy: a
+// refused report says why, and agy has to hear it to try again.
+func TestTheAnswerToAgysCallIsToldToAgy(t *testing.T) {
+	chat := chatRequest{Messages: []chatMessage{
+		{Role: "user", Content: json.RawMessage(`"scan"`)},
+		{Role: "assistant", ToolCalls: []toolCall{{ID: callPrefix + "1"}}},
+		{Role: "tool", ToolCallID: callPrefix + "1", Content: json.RawMessage(`"not reported: files is required"`)},
+	}}
+	got := turnPrompt(chat, 1)
+	if !strings.Contains(got, "not reported: files is required") || strings.Contains(got, "scan") {
+		t.Fatalf("turnPrompt = %q, want codeaf's answer to the call alone", got)
+	}
+}
+
+// agy's closing usage counts the WHOLE CONVERSATION (observed 2026-12-30: a
+// second turn reported output 61 after turns of 39 and 22). codeaf reads a
+// turn's usage as that turn's, and adds its output to the next request's size,
+// so a conversation's running total read as one turn's makes a long
+// conversation look full long before it is.
+func TestATurnsUsageIsThatTurnsAlone(t *testing.T) {
+	totals := []int{40, 100}
+	call := 0
+	run := func(_ context.Context, turn agyagent.Turn, on func(agyagent.Event)) (agyagent.Answer, error) {
+		on(agyagent.Event{Conversation: "conv-1"})
+		on(agyagent.Event{Conversation: "conv-1", Step: &agyagent.Step{Index: call, State: "DONE", Type: "agent_response", Read: 7000}})
+		out := totals[call]
+		call++
+		return agyagent.Answer{Text: "ok", Conversation: "conv-1", InputTokens: 7000 * call, OutputTokens: out}, nil
+	}
+	client := &http.Client{Transport: transport{run: run, dir: t.TempDir(), kept: filepath.Join(t.TempDir(), "kept.json")}}
+	first := []any{map[string]any{"role": "user", "content": "one"}}
+	_, usage := chunks(t, post(t, client, map[string]any{"tools": belt, "messages": first}))
+	if usage["completion_tokens"] != float64(40) {
+		t.Fatalf("first usage = %v", usage)
+	}
+	second := append(first, map[string]any{"role": "assistant", "content": "ok"}, map[string]any{"role": "user", "content": "two"})
+	_, usage = chunks(t, post(t, client, map[string]any{"tools": belt, "messages": second}))
+	if usage["completion_tokens"] != float64(60) || usage["prompt_tokens"] != float64(7000) {
+		t.Fatalf("second usage = %v, want this turn's 60 written and the last call's 7000 read", usage)
+	}
+}

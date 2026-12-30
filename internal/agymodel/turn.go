@@ -30,6 +30,13 @@ import (
 // a line while a long one runs, so the person watches it work and codeaf's
 // stall guard, which ends a stream silent for 45 seconds, sees one alive.
 //
+// A REQUEST THAT REQUIRES ONE TOOL is the exception. codeaf asks that of a
+// factory stage that answered in prose, because a stage ends only on its
+// report (stage_result). agy cannot call codeaf's tools, but it can be held to
+// a schema, so that turn runs with the tool's parameters as agy's schema and
+// agy's structured answer goes back as the call. What codeaf answers the call
+// (a refused report says why) is told to agy in the next turn.
+//
 // WHAT THIS DRAFT DOES NOT DO YET (internal/claudemodel's seat does): codeaf's own
 // tools (propose_task, the team tools, manual) are not served to agy; a
 // correction typed into a running turn interrupts it rather than joining it;
@@ -59,6 +66,10 @@ var outwardRules = []string{
 // turn can tell the history agy already holds from what was said while
 // another model had the conversation.
 const stepPrefix = "antigravity_"
+
+// callPrefix starts the id of a required call agy answered through a schema.
+// It is not [stepPrefix]: codeaf's answer to it is news to agy.
+const callPrefix = "antigravity-call-"
 
 // stepOutputBudget bounds one step's recorded result, as claudemodel's does.
 const stepOutputBudget = 16 * 1024
@@ -98,6 +109,10 @@ func (t transport) agentTurn(request *http.Request, chat chatRequest, conversati
 		from = 0
 	}
 	prompt := turnPrompt(chat, from)
+	required, purpose, schema, mustCall := requiredTool(chat)
+	if mustCall {
+		prompt = strings.TrimSpace(prompt + "\n\n" + callNote(required, purpose))
+	}
 	if prompt == "" {
 		lock.Unlock()
 		return jsonResponse(request, http.StatusBadRequest, errorBody("there is nothing new to say to Antigravity"))
@@ -109,11 +124,14 @@ func (t transport) agentTurn(request *http.Request, chat chatRequest, conversati
 		Dir: t.dir, Model: model(chat.Model), Prompt: prompt, Conversation: saved.Conversation,
 		Env: envFrom(request.Context()), Allow: allowRules, Deny: outwardRules,
 	}
+	if mustCall {
+		turn.Schema = schema
+	}
 	said := len(spoken(chat.Messages))
 	reader, writer := io.Pipe()
 	go func() {
 		defer lock.Unlock()
-		t.stream(request.Context(), writer, turn, said)
+		t.stream(request.Context(), writer, turn, said, saved, required)
 	}()
 	return &http.Response{
 		StatusCode: http.StatusOK, Status: "200 OK", Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
@@ -121,8 +139,20 @@ func (t transport) agentTurn(request *http.Request, chat chatRequest, conversati
 	}, nil
 }
 
+// callNote tells agy that this turn's answer is a call of codeaf's: agy sees
+// only the schema, so the note says whose call it is and what it is for.
+func callNote(name, purpose string) string {
+	note := "codeaf requires this answer to be its `" + name + "` call"
+	if purpose != "" {
+		note += " (" + purpose + ")"
+	}
+	return note + ". Your whole final answer is that call's arguments, as JSON that meets the schema you are given."
+}
+
 // stream runs the turn and writes it as server-sent chunks until agy's result.
-func (t transport) stream(ctx context.Context, w *io.PipeWriter, turn agyagent.Turn, said int) {
+// saved is what the conversation kept before the turn; required names the tool
+// a turn with a schema answers as.
+func (t transport) stream(ctx context.Context, w *io.PipeWriter, turn agyagent.Turn, said int, saved keptTurn, required string) {
 	id := fmt.Sprintf("antigravity-%d", time.Now().UnixNano())
 	var mu sync.Mutex
 	write := func(delta map[string]any, finish string, usage map[string]any) bool {
@@ -177,7 +207,13 @@ func (t transport) stream(ctx context.Context, w *io.PipeWriter, turn agyagent.T
 			conversation = ev.Conversation
 			// THE ID IS KEPT AS SOON AS agy NAMES IT, so a turn the person
 			// stops is continued by the next one rather than started over.
-			t.keep(conversation, readKept(t.kept).Seen)
+			// A conversation agy started afresh has no totals yet.
+			now := readKept(t.kept)
+			if now.Conversation != conversation {
+				now.Read, now.Wrote = 0, 0
+			}
+			now.Conversation = conversation
+			t.keep(now)
 		}
 		step := ev.Step
 		if step == nil {
@@ -228,15 +264,31 @@ func (t transport) stream(ctx context.Context, w *io.PipeWriter, turn agyagent.T
 		finish(write, w, "Antigravity stopped before it answered: "+err.Error(), nil)
 		return
 	}
-	t.keep(answer.Conversation, said+1)
-	in := answer.InputTokens
-	// THE RESULT'S INPUT IS EVERY CALL OF THE TURN ADDED UP, so the input
-	// reported is what the turn's last call read, which is how full the
-	// conversation actually is (claudemodel's stream says why that matters).
+	t.keep(keptTurn{Conversation: answer.Conversation, Seen: said + 1, Read: answer.InputTokens, Wrote: answer.OutputTokens})
+	// agy's totals are the conversation's so far; this turn's are what they
+	// grew by since the last result. A conversation that is new, or that agy
+	// does not continue, has no earlier totals to take away.
+	in, out := answer.InputTokens, answer.OutputTokens
+	if saved.Conversation != "" && saved.Conversation == answer.Conversation && in >= saved.Read && out >= saved.Wrote {
+		in, out = in-saved.Read, out-saved.Wrote
+	}
+	// THE INPUT REPORTED IS WHAT THE TURN'S LAST CALL READ, which is how full
+	// the conversation actually is (claudemodel's stream says why that
+	// matters), not the turn's calls added up.
 	if weight > 0 {
 		in = weight
 	}
-	finish(write, w, answer.Text, map[string]any{"prompt_tokens": in, "completion_tokens": answer.OutputTokens, "total_tokens": in + answer.OutputTokens})
+	usage := map[string]any{"prompt_tokens": in, "completion_tokens": out, "total_tokens": in + out}
+	if turn.Schema != "" && answer.Structured != nil {
+		call := map[string]any{"index": 0, "id": callPrefix + strconv.FormatInt(time.Now().UnixNano(), 36), "type": "function",
+			"function": map[string]any{"name": required, "arguments": string(answer.Structured)}}
+		write(map[string]any{"role": "assistant", "tool_calls": []any{call}}, "", nil)
+		write(map[string]any{}, "tool_calls", usage)
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+		_ = w.Close()
+		return
+	}
+	finish(write, w, answer.Text, usage)
 }
 
 func finish(write func(map[string]any, string, map[string]any) bool, w *io.PipeWriter, content string, usage map[string]any) {
@@ -314,10 +366,14 @@ func clip(output string) string {
 	return head + "\n… (" + strconv.Itoa(len(output)-len(head)-len(tail)) + " bytes not kept) …\n" + tail
 }
 
-// keptTurn is what a conversation keeps of its agy conversation.
+// keptTurn is what a conversation keeps of its agy conversation: its id, how
+// much of codeaf's conversation it has been given, and agy's running totals at
+// its last result, which the next turn's usage is measured from.
 type keptTurn struct {
 	Conversation string `json:"conversation"`
 	Seen         int    `json:"seen"`
+	Read         int    `json:"read,omitempty"`
+	Wrote        int    `json:"wrote,omitempty"`
 }
 
 func readKept(path string) keptTurn {
@@ -331,13 +387,12 @@ func readKept(path string) keptTurn {
 	return k
 }
 
-// keep writes agy's conversation id and how much of the conversation it has
-// been given.
-func (t transport) keep(conversation string, seen int) {
-	if t.kept == "" || conversation == "" {
+// keep writes what the conversation keeps of its agy conversation.
+func (t transport) keep(k keptTurn) {
+	if t.kept == "" || k.Conversation == "" {
 		return
 	}
-	raw, _ := json.Marshal(keptTurn{Conversation: conversation, Seen: seen})
+	raw, _ := json.Marshal(k)
 	_ = os.WriteFile(t.kept, raw, 0o600)
 }
 
@@ -382,6 +437,12 @@ func turnPrompt(chat chatRequest, from int) string {
 		switch m.Role {
 		case "user":
 			last = i
+		case "tool":
+			// codeaf's answer to a call agy made through a schema is news to
+			// agy, as the person's words are.
+			if strings.HasPrefix(m.ToolCallID, callPrefix) {
+				last = i
+			}
 		case "assistant":
 			lastAnswer = i
 		}
@@ -393,11 +454,13 @@ func turnPrompt(chat chatRequest, from int) string {
 	begin := min(max(lastAnswer+1, from), last)
 	var fresh []string
 	for _, m := range messages[begin:] {
-		if m.Role != "user" {
-			continue
-		}
-		if text := strings.TrimSpace(contentText(m.Content)); text != "" {
+		text := strings.TrimSpace(contentText(m.Content))
+		switch {
+		case text == "":
+		case m.Role == "user":
 			fresh = append(fresh, text)
+		case m.Role == "tool" && strings.HasPrefix(m.ToolCallID, callPrefix):
+			fresh = append(fresh, "codeaf answered your call: "+text)
 		}
 	}
 	newest := strings.Join(fresh, "\n\n")

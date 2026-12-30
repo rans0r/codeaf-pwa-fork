@@ -169,6 +169,7 @@ type chatRequest struct {
 	Model          string          `json:"model"`
 	Stream         bool            `json:"stream"`
 	Tools          json.RawMessage `json:"tools"`
+	ToolChoice     json.RawMessage `json:"tool_choice"`
 	PromptCacheKey string          `json:"prompt_cache_key"`
 	Messages       []chatMessage   `json:"messages"`
 }
@@ -177,9 +178,46 @@ type chatMessage struct {
 	Role       string          `json:"role"`
 	Content    json.RawMessage `json:"content"`
 	ToolCallID string          `json:"tool_call_id,omitempty"`
-	ToolCalls  []struct {
-		ID string `json:"id"`
-	} `json:"tool_calls,omitempty"`
+	ToolCalls  []toolCall      `json:"tool_calls,omitempty"`
+}
+
+type toolCall struct {
+	ID string `json:"id"`
+}
+
+// requiredTool is the tool a request requires the answer to call, by name, with
+// what it says it is for and its parameters' schema; ok is false when the
+// request leaves the choice to the model.
+func requiredTool(chat chatRequest) (name, description, schema string, ok bool) {
+	var choice struct {
+		Function struct {
+			Name string `json:"name"`
+		} `json:"function"`
+	}
+	if json.Unmarshal(chat.ToolChoice, &choice) != nil || choice.Function.Name == "" {
+		return "", "", "", false
+	}
+	var tools []struct {
+		Function struct {
+			Name        string          `json:"name"`
+			Description string          `json:"description"`
+			Parameters  json.RawMessage `json:"parameters"`
+		} `json:"function"`
+	}
+	if json.Unmarshal(chat.Tools, &tools) != nil {
+		return "", "", "", false
+	}
+	for _, tool := range tools {
+		if tool.Function.Name != choice.Function.Name {
+			continue
+		}
+		var compact bytes.Buffer
+		if json.Compact(&compact, tool.Function.Parameters) != nil || compact.Len() == 0 {
+			return "", "", "", false
+		}
+		return tool.Function.Name, strings.TrimSpace(tool.Function.Description), compact.String(), true
+	}
+	return "", "", "", false
 }
 
 func (t transport) complete(request *http.Request) (*http.Response, error) {

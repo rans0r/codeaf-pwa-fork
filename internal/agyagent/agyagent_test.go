@@ -60,6 +60,11 @@ func fakeAgy(args []string) int {
 	if strings.Contains(prompt, "fail") {
 		closing = map[string]any{"conversation_id": "conv-1", "status": "ERROR", "response": "", "error": "Error: quota exhausted"}
 	}
+	for i, a := range args {
+		if a == "--json-schema" && i+1 < len(args) {
+			closing["structured_output"] = map[string]any{"done": true}
+		}
+	}
 	if format == "json" {
 		_ = out.Encode(closing)
 		return 0
@@ -229,5 +234,29 @@ func TestClipKeepsTheNewestWords(t *testing.T) {
 	}
 	if short := "hello"; Clip(short) != short {
 		t.Fatal("Clip() changed a short prompt")
+	}
+}
+
+// agy enforces a schema on a turn's final answer and hands the parsed answer
+// back beside the text (observed 2026-12-30, agy 1.6.5: result.structured_output).
+func TestRunAsksForTheSchemaAndAnswersItsStructuredResult(t *testing.T) {
+	argsFile := fake(t)
+	schema := `{"type":"object","properties":{"done":{"type":"boolean"}},"required":["done"]}`
+	answer, err := Run(context.Background(), Turn{Dir: t.TempDir(), Prompt: "report", Schema: schema}, func(Event) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(answer.Structured) != `{"done":true}` {
+		t.Fatalf("Structured = %q", answer.Structured)
+	}
+	args := readArgs(t, argsFile)
+	found := false
+	for i, a := range args {
+		if a == "--json-schema" && i+1 < len(args) && args[i+1] == schema {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("args %q lack the schema", args)
 	}
 }
