@@ -997,7 +997,7 @@ func (h *Handler) queue(w http.ResponseWriter, r *http.Request) {
 	}
 	if q.Mode == api.FactorySolo {
 		for i := range q.Jobs {
-			h.soloJob(&q.Jobs[i], s.Items[i], handle)
+			h.soloJob(r, &q.Jobs[i], s.Items[i], handle)
 		}
 	}
 	h.modelsIn(q.Jobs, issues)
@@ -1083,7 +1083,7 @@ func (h *Handler) job(w http.ResponseWriter, r *http.Request) {
 	}
 	api.ForViewer(&jobs[0], it, handle)
 	if h.mode() == api.FactorySolo {
-		h.soloJob(&jobs[0], it, handle)
+		h.soloJob(r, &jobs[0], it, handle)
 	}
 	if _, _, err := h.applyPresence(jobs); h.failed(w, err) {
 		return

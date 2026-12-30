@@ -83,7 +83,7 @@ func (h *Handler) phoneOrgRows(r *http.Request, now time.Time) ([]phonefeed.Row,
 				continue
 			}
 			if h.mode() == api.FactorySolo {
-				h.soloJob(&job, it, caller)
+				h.soloJob(r, &job, it, caller)
 			} else {
 				job.Can = api.CanFor(it, caller, now)
 				if operator {
