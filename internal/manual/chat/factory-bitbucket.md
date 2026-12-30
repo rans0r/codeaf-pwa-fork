@@ -34,7 +34,7 @@ The factory can finish a job as a pull request on Bitbucket Cloud. It does so
 for a job on a Bitbucket repository the factory watches, and for a job on a
 folder on this computer whose `origin` remote is on
 bitbucket.org (`https://bitbucket.org/<workspace>/<repo>.git` or
-`git@bitbucket.org:<workspace>/<repo>.git`). Jira can feed that folder: a
+`git@ssh.bitbucket.org:<workspace>/<repo>.git`). Jira can feed that folder: a
 routing rule may name the folder as its repository, for example
 `then: {repo: /Users/me/code/widget, start: ask}`, so a Jira project's
 tickets become jobs there ("send a Jira project to a repository"). Only a
@@ -58,8 +58,11 @@ request** while Bitbucket is connected.
 ## pushing to Bitbucket — your own git, ssh key, credential helper
 
 Every push to Bitbucket is your own git, exactly as `git push` in a terminal
-in that folder: your ssh key for a `git@bitbucket.org:` origin, your
-credential helper (such as the macOS keychain) for an https one. codeaf adds
+in that folder: your ssh key for a `git@ssh.bitbucket.org:` origin, your
+credential helper (such as the macOS keychain) for an https one. Bitbucket
+moved ssh to `ssh.bitbucket.org` and refuses ssh at `bitbucket.org`, so an
+older `git@bitbucket.org:` origin must be changed
+(`git remote set-url origin git@ssh.bitbucket.org:<workspace>/<repo>.git`). codeaf adds
 no token of its own. It cannot answer a prompt, so a key with a passphrase
 must be in your ssh agent, the host must already be in your known hosts, and
 an https origin needs a credential your helper already keeps; a question ssh
