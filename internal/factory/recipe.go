@@ -407,9 +407,12 @@ type StageResult struct {
 	Claims   []Claim
 	// Files is the plan model's repository-relative file list. Nil means the
 	// answer predates the field or omitted it; an empty list stays unknown.
-	Files  []string
-	Output string
-	Exit   int
+	Files []string
+	// Comments are a pull-request review's findings, each on its file and
+	// line ([ReviewStageName]); nil for every other stage.
+	Comments []ReviewComment `json:",omitempty"`
+	Output   string
+	Exit     int
 	// Notes are sentences the stage leaves for the stages after it; the
 	// runner folds them into the next job's Notes.
 	Notes []string

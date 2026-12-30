@@ -210,7 +210,7 @@ func startReason(r *routing) string {
 // stage gives cur the steps it starts on: its kind's pipeline from f, then
 // whatever its routing rule decides ([applyRoute]).
 func stage(cur *factory.Item, f pipeline.File, r *routing) error {
-	cur.Stages = factory.CopyStages(f.Recipe().For(cur.Kind))
+	cur.Stages = factory.CopyStages(f.Recipe().ForJob(*cur))
 	cur.SelectedPipeline = "default"
 	if r == nil {
 		return nil

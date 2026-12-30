@@ -55,6 +55,15 @@ comment with the pull request's link when it opens and when it merges.
 A finished folder job on Bitbucket (in any mode) also offers **Open a pull
 request** while Bitbucket is connected.
 
+## review requests — Bitbucket pull requests that ask you to review, review comments on lines
+
+To have the Factory review pull requests that list you as a reviewer, make a **Factory
+watch** in chat: "review PRs on evolve-storefront that list me as reviewer, and post the
+findings on their lines". It files a job for each pull request at each head commit, runs
+the steps you chose without changing the checkout, and when you approve the job it posts
+the findings on their files and lines as the connected Bitbucket account. It never pushes
+to the pull request. See "Factory watches".
+
 ## pushing to Bitbucket — your own git, ssh key, credential helper
 
 Every push to Bitbucket is your own git, exactly as `git push` in a terminal

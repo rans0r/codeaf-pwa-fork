@@ -219,6 +219,17 @@ func (r Recipe) For(k Kind) []Stage {
 	return r.Stages
 }
 
+// ForJob is the stage list it starts on: a job a watch filed always runs the
+// watch's steps ([WatchJob.Stages]), whatever the repository's pipeline
+// says, because the person chose them for that watch; every other job runs
+// its kind's list ([Recipe.For]).
+func (r Recipe) ForJob(it Item) []Stage {
+	if it.Watch != nil && len(it.Watch.Stages) > 0 {
+		return CopyStages(it.Watch.Stages)
+	}
+	return r.For(it.Kind)
+}
+
 // Named is the steps the pipeline called name runs, as a person picks it on
 // start (factory.job_start {pipeline}) or a routing rule names it: the issue
 // pipeline as the runner reads it (its fallback included), any other only
@@ -976,6 +987,9 @@ type Item struct {
 	// its first launch (or intake's stamp), and again after Bring back.
 	PipelineDecided  bool   `json:",omitempty"`
 	SelectedPipeline string `json:",omitempty"`
+	// Watch is the watch that filed the job, with the steps it runs and what
+	// its approval publishes ([WatchJob]); nil for every other job.
+	Watch *WatchJob `json:",omitempty"`
 	// BranchPrefix is how the job's new branch starts ("fx/"): its
 	// repository's prefix as the operator had set it when the job first
 	// started ([RepoBranchPrefix]), stamped once and kept, so a prefix changed

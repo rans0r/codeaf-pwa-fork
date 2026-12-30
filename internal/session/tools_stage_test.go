@@ -351,3 +351,25 @@ func TestOnlyARepairStageIsOfferedTheRepairReport(t *testing.T) {
 		}
 	}
 }
+
+// ONLY A PULL-REQUEST REVIEW IS OFFERED COMMENTS, and a comment it reports
+// is kept on its file and line; one with no line is refused so the stage can
+// put it right.
+func TestOnlyAReviewStageIsOfferedComments(t *testing.T) {
+	for _, review := range []bool{false, true} {
+		a := stageAgent(t, &fakeStageDoor{})
+		a.config.ReviewStage = review
+		a.tools = a.belt()
+		schema := string(stageToolNamed(t, a, "stage_result").Schema)
+		if !json.Valid([]byte(schema)) || strings.Contains(schema, `"comments"`) != review {
+			t.Fatalf("review=%v schema = %s", review, schema)
+		}
+	}
+	got, invalid := parseStageResult(json.RawMessage(`{"done":true,"comments":[{"path":"api/login.go","line":42,"text":"Unchecked error; return it."}]}`))
+	if invalid != "" || len(got.Comments) != 1 || got.Comments[0].Line != 42 {
+		t.Fatalf("parsed = %+v %q", got.Comments, invalid)
+	}
+	if _, invalid := parseStageResult(json.RawMessage(`{"done":true,"comments":[{"path":"api/login.go","line":0,"text":"x"}]}`)); invalid == "" {
+		t.Fatal("a comment with no line was taken")
+	}
+}

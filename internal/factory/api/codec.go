@@ -228,6 +228,7 @@ func FromItem(it factory.Item) Job {
 		PipelineCopy:     copyWithoutText(it.PipelineCopy),
 		PipelineDecided:  it.PipelineDecided,
 		SelectedPipeline: it.SelectedPipeline,
+		Watch:            cloneWatch(it.Watch),
 		StartRules:       cloneStartRules(it.StartRules),
 		RuleHold:         it.RuleHold,
 		RuleChecks:       fromRuleChecks(it.RuleChecks),
@@ -786,6 +787,7 @@ func ToItem(j Job) factory.Item {
 	}
 	it.PipelineDecided = j.PipelineDecided
 	it.SelectedPipeline = j.SelectedPipeline
+	it.Watch = cloneWatch(j.Watch)
 	it.StartRules = cloneStartRules(j.StartRules)
 	it.RuleHold = j.RuleHold
 	it.RuleChecks = toRuleChecks(j.RuleChecks)
@@ -1852,4 +1854,18 @@ func acceptedPass(a factory.StepAcceptance) *StepPassed {
 		return nil
 	}
 	return &StepPassed{By: by, Handle: a.Handle, Why: a.Why, Accepted: true, Waived: slices.Clone(a.Waived)}
+}
+
+// cloneWatch is w with nothing shared; nil stays nil.
+func cloneWatch(w *factory.WatchJob) *factory.WatchJob {
+	if w == nil {
+		return nil
+	}
+	out := *w
+	out.Stages = factory.CopyStages(w.Stages)
+	if w.Pull != nil {
+		pull := *w.Pull
+		out.Pull = &pull
+	}
+	return &out
 }

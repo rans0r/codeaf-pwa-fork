@@ -2585,6 +2585,11 @@ type Config struct {
 	// --host or --at.
 	Recipe RecipeDoor
 
+	// Watches is the door onto the factory's watches (tools_factory_watch.go).
+	// NIL IS NO DOOR: `factory_watch` is off the belt. It is set where Recipe
+	// is.
+	Watches WatchDoor
+
 	// FactoryItem is the door onto one floor item (factory_contract.go). NIL IS
 	// NO DOOR: `factory_item` is off the belt. It is set exactly where Factory
 	// is, and never on --once, a task node, --host or --at.
@@ -2646,6 +2651,9 @@ type Config struct {
 	// RepairStage offers the PR repair report in the stage_result answer schema;
 	// only the step that follows a pull request can write one.
 	RepairStage bool
+	// ReviewStage offers line comments in the stage_result answer schema: a
+	// step of a watch job whose approval posts them ([factory.CommentsStage]).
+	ReviewStage bool
 
 	// Floor is the foreman's door onto the whole floor (tools_floor.go): the
 	// floor's read and its marks, and, when the door is also a [FloorActor]

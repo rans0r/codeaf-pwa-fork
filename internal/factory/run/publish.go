@@ -277,10 +277,21 @@ func (lp *floorLoop) publishRun(c *loopCtl, trailer string) {
 		if receipt.note != "" {
 			loopSay(it, now, "said", receipt.note)
 		}
+		if receipt.review {
+			// Recorded as a comment: the job's link is the pull request it
+			// commented on, which every client already opens.
+			loopSay(it, now, "ok", watchWords(receipt))
+			return nil
+		}
 		loopSay(it, now, "ok", "published · "+url)
 		return nil
 	}) == nil {
 		lp.emit(c.id, "", EventShipped, "shipped")
+		if receipt.review {
+			words := watchWords(receipt)
+			lp.tell(c.id, strings.ToUpper(words[:1])+words[1:]+".")
+			return
+		}
 		if receipt.pr != nil {
 			if factory.ReadinessPending(it) && !receipt.pr.Draft {
 				// A PERSON READS A COMMIT BY ITS SHORT NAME, as GitHub shows it,
@@ -330,10 +341,95 @@ type published struct {
 	link, branch string
 	// note is a line for the job about where the work went, "" when as expected.
 	note string
+	// review marks a watch job's publish ([Runner.publishWatch]): reviewed
+	// is how many line comments it posted, reported that it posted its report
+	// as one comment, and nothing that its watch posts nothing.
+	review, reported, nothing bool
+	reviewed                  int
+}
+
+// ReviewPoster is a source that posts a watch job's findings on the pull
+// request it is about: each comment on its file and line, or the report as
+// one comment (the Bitbucket source). Each answers the address to link.
+type ReviewPoster interface {
+	PostReview(ctx context.Context, it factory.Item, comments []factory.ReviewComment, beforeWrite func(context.Context) error) (string, error)
+	PostReport(ctx context.Context, it factory.Item, text string, beforeWrite func(context.Context) error) (string, error)
+}
+
+// publishWatch publishes a job a watch filed, the way the watch said
+// ([factory.WatchJob.Publish]). IT NEVER PUSHES AND NEVER OPENS A PULL
+// REQUEST: a watch's pull request is its author's. Findings with no words to
+// post post nothing.
+func (r *Runner) publishWatch(ctx context.Context, src factory.Source, it factory.Item) (published, error) {
+	pull, _ := factory.ReviewTarget(it)
+	page := watchPage(it)
+	mode := it.Watch.Publish
+	poster, ok := src.(ReviewPoster)
+	if !ok || pull.Number <= 0 {
+		return published{}, fmt.Errorf("%s's source cannot post on its pull request", it.Ref())
+	}
+	boundary := func(ctx context.Context) error { return r.publishBoundary(ctx, it.ID) }
+	switch mode {
+	case factory.PublishLineComments:
+		comments := factory.ReviewCommentsOf(it)
+		if len(comments) == 0 {
+			return published{comment: page, review: true}, nil
+		}
+		if err := boundary(ctx); err != nil {
+			return published{}, err
+		}
+		url, err := poster.PostReview(ctx, it, comments, boundary)
+		if err != nil {
+			return published{}, publish.Wrap(err, "comment")
+		}
+		return published{comment: url, reviewed: len(comments), review: true}, nil
+	case factory.PublishComment:
+		report := factory.WatchReport(it)
+		if report == "" {
+			return published{comment: page, review: true}, nil
+		}
+		if err := boundary(ctx); err != nil {
+			return published{}, err
+		}
+		url, err := poster.PostReport(ctx, it, report, boundary)
+		if err != nil {
+			return published{}, publish.Wrap(err, "comment")
+		}
+		return published{comment: url, reported: true, review: true}, nil
+	}
+	return published{}, fmt.Errorf("%s's watch publishes %q, which this factory cannot do", it.Ref(), mode)
+}
+
+// watchPage is the page a watch job links to once published: its pull
+// request's.
+func watchPage(it factory.Item) string {
+	if pull, ok := factory.ReviewTarget(it); ok && strings.TrimSpace(pull.URL) != "" {
+		return strings.TrimSpace(pull.URL)
+	}
+	return strings.TrimSpace(it.URL)
+}
+
+// watchWords is the line a published watch job finishes on.
+func watchWords(p published) string {
+	switch {
+	case p.nothing:
+		return "approved · this watch posts nothing"
+	case p.reported:
+		return "posted the report as a comment · " + p.comment
+	case p.reviewed == 1:
+		return "posted 1 review comment · " + p.comment
+	case p.reviewed > 1:
+		return fmt.Sprintf("posted %d review comments · %s", p.reviewed, p.comment)
+	}
+	return "found nothing to post; nothing was posted"
 }
 
 // publish writes the approved job to its source and answers its receipt.
 func (r *Runner) publish(ctx context.Context, it factory.Item, trailer string) (published, error) {
+	// A WATCH THAT POSTS NOTHING NEEDS NO SOURCE: its approval is the end.
+	if it.Watch != nil && it.Watch.Publish == factory.PublishNothing {
+		return published{comment: watchPage(it), review: true, nothing: true}, nil
+	}
 	var src factory.Source
 	var remote Git
 	pushBranch := r.opts.Push
@@ -348,6 +444,9 @@ func (r *Runner) publish(ctx context.Context, it factory.Item, trailer string) (
 	}
 	if src == nil {
 		return published{}, fmt.Errorf("%s is not on a source codeaf can post to", it.Ref())
+	}
+	if it.Watch != nil {
+		return r.publishWatch(ctx, src, it)
 	}
 	if it.FollowUp != nil && it.FollowUp.Kind == "readiness" {
 		if !factory.ReadinessPending(it) {

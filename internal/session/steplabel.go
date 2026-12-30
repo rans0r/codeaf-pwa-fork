@@ -244,6 +244,7 @@ var stepPhrases = map[string]stepPhrase{
 	"factory_run":           {verbUpdate, "the job's stages"},
 	"factory_item":          {verbSuggest, "a change to the job"},
 	"factory_recipe":        {verbSuggest, "a recipe change"},
+	"factory_watch":         {verbUpdate, "a Factory watch"},
 	"factory_answer":        {verbAnswer, "a step question"},
 	"factory_task":          {verbHandOff, "work in the job"},
 	"factory_act":           {verbPropose, "pull request updates"},

@@ -3893,6 +3893,12 @@ func TestTheChatManualAnswersTheQuestionsPeopleAsk(t *testing.T) {
 		{"send one Jira project to one repository", "factory-jira"},
 		{"what does Jira priority Highest become in the factory", "factory-jira"},
 		{"does codeaf work with Jira Server or Data Center", "factory-jira"},
+		// A FACTORY WATCH IS A STANDING REQUEST made in chat: it files jobs
+		// from a source, runs the steps chosen, and publishes as chosen.
+		{"make the factory review Bitbucket PRs that list me as reviewer", "factory-watches"},
+		{"post review findings as comments on the lines of the pull request", "factory-watches"},
+		{"pause or delete a factory watch", "factory-watches"},
+		{"what does a factory watch publish when I approve the job", "factory-watches"},
 		// ASK AI IN THE JOBS SEARCH BAR: by meaning, two passes, a cost before
 		// it runs, saved as a view whose refresh reuses its answers.
 		{"can the factory search find issues by meaning, not just title words", "factory-ai-search"},

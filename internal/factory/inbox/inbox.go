@@ -68,6 +68,11 @@ type Entry struct {
 	// ([factory.Item.SourceThread]), set only by a translator; nothing sent
 	// over the wire can.
 	SourceThread string `json:"-"`
+	// Watch is the stamp of the watch that filed the entry: its steps and
+	// what approval publishes ([factory.WatchJob]). Only a watch's own feed
+	// sets it, and only it may use a watch:<id> source. Nothing sent over the
+	// wire can.
+	Watch *factory.WatchJob `json:"-"`
 }
 
 // tier is the [factory.Item.Tier] a first delivery of e files its job with.
@@ -123,15 +128,15 @@ func WithRecipe(read func(repo string) (factory.Recipe, error)) Option {
 	return func(o *options) { o.recipe = read }
 }
 
-func (o options) stagesFor(repo string) []factory.Stage {
+func (o options) stagesFor(it factory.Item, repo string) []factory.Stage {
 	if repo != "" && o.recipe != nil {
 		if r, err := o.recipe(repo); err == nil {
-			if stages := r.For(factory.KindIssue); len(stages) > 0 {
+			if stages := r.ForJob(it); len(stages) > 0 {
 				return factory.CopyStages(stages)
 			}
 		}
 	}
-	return factory.CopyStages(factory.DefaultRecipe().For(factory.KindIssue))
+	return factory.CopyStages(factory.DefaultRecipe().ForJob(it))
 }
 
 // Add files e on the floor, or updates the job it already made.
@@ -226,9 +231,10 @@ func newItem(e Entry, now time.Time, o options) factory.Item {
 		Changed:          now,
 		Ask:              &factory.JobAsk{Text: askText(e), At: now, Source: e.Source},
 		Triage:           factory.Triage{Type: factory.GuessType(e.Title)},
-		Stages:           o.stagesFor(e.Repo),
 		SelectedPipeline: "default",
+		Watch:            e.Watch,
 	}
+	it.Stages = o.stagesFor(it, e.Repo)
 	if e.Repo != "" {
 		it.Repo, it.Places = e.Repo, []string{e.Repo}
 	}
@@ -327,7 +333,7 @@ func update(st *store.Store, old factory.Item, e Entry, now time.Time, o options
 			// A job that never ran takes the repository's steps with it; one
 			// that ran keeps the steps it ran.
 			if it.Stream == nil && len(it.Adapted) == 0 && !it.PipelineIsDecided() {
-				it.Stages = o.stagesFor(e.Repo)
+				it.Stages = o.stagesFor(*it, e.Repo)
 				it.SelectedPipeline = "default"
 			}
 		}
