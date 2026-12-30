@@ -163,16 +163,26 @@ func FolderBitbucket(ctx context.Context, dir string) string {
 }
 
 // BitbucketRemoteName is the `workspace/slug` a git remote address names on
-// bitbucket.org, lower case, "" for any other host or shape. Bitbucket Cloud
+// bitbucket.org (or its ssh host, ssh.bitbucket.org), lower case, "" for any other host or shape. Bitbucket Cloud
 // addresses a repository as exactly two parts, as GitHub does, so the same
 // [RepoName] check holds; a Data Center address (`/scm/…`) is another host and
 // answers "".
 func BitbucketRemoteName(remote string) string {
-	if strings.HasPrefix(remote, "git@bitbucket.org:") {
-		remote = "ssh://git@bitbucket.org/" + strings.TrimPrefix(remote, "git@bitbucket.org:")
+	// Bitbucket moved ssh to ssh.bitbucket.org; an origin set either before
+	// or after that move names the same repository.
+	for _, host := range []string{"bitbucket.org", "ssh.bitbucket.org"} {
+		if rest, ok := strings.CutPrefix(remote, "git@"+host+":"); ok {
+			remote = "ssh://git@" + host + "/" + rest
+		}
 	}
 	u, err := url.Parse(remote)
-	if err != nil || !strings.EqualFold(u.Hostname(), "bitbucket.org") {
+	if err != nil {
+		return ""
+	}
+	switch host := strings.ToLower(u.Hostname()); {
+	case host == "bitbucket.org":
+	case host == "ssh.bitbucket.org" && u.Scheme == "ssh":
+	default:
 		return ""
 	}
 	full := strings.ToLower(strings.TrimSuffix(strings.TrimSuffix(strings.Trim(u.Path, "/"), ".git"), "/"))
