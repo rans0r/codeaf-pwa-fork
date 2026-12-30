@@ -87,8 +87,16 @@ func JobSource(it Item) (JobSourceFacts, bool) {
 // when the job names no `owner/name`. It is read off an address the forge
 // itself gave for this repository — the job's pull request, then its issue —
 // so a forge that is not github.com keeps its own host; only a job with
-// neither falls back to github.com, the one forge the factory publishes to.
-func RepoURL(it Item) string {
+// neither falls back to github.com. A repository known to be on another forge
+// says so through [RepoURLOn].
+func RepoURL(it Item) string { return RepoURLOn(it, "") }
+
+// RepoURLOn is [RepoURL] for a repository on forge ([ForgeBitbucket], or ""
+// for GitHub): a job with no address from its forge falls back to that
+// forge's host. A Bitbucket repository's jobs come from Jira or a person, so
+// until a pull request opens there is no such address, and only the factory's
+// record of the repository says which host it is on.
+func RepoURLOn(it Item, forge string) string {
 	repo := RepoOf(it)
 	if repo == "" {
 		return ""
@@ -104,6 +112,9 @@ func RepoURL(it Item) string {
 		if base := repoBase(raw, repo); base != "" {
 			return base
 		}
+	}
+	if forge == ForgeBitbucket {
+		return "https://bitbucket.org/" + repo
 	}
 	return "https://github.com/" + repo
 }
