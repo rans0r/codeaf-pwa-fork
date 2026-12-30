@@ -155,6 +155,7 @@ func TestAppListsEveryProviderTheTerminalOffers(t *testing.T) {
 		"aiand": appwire.ProviderKey, "codex": appwire.ProviderBrowser,
 		"ollama": appwire.ProviderAddress, "custom": appwire.ProviderAddress,
 		"claude-code": appwire.ProviderAgent, "opencode-go": appwire.ProviderKey,
+		"antigravity": appwire.ProviderAgent,
 	} {
 		if p := byID[id]; p.Kind != kind || p.SignedIn || p.Name == "" {
 			t.Errorf("%s = %+v, want an unconnected %s provider", id, p, kind)

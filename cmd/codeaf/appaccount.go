@@ -45,6 +45,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Agent-Field/codeaf/internal/agymodel"
 	"github.com/Agent-Field/codeaf/internal/appwire"
 	"github.com/Agent-Field/codeaf/internal/claudemodel"
 	"github.com/Agent-Field/codeaf/internal/config"
@@ -151,7 +152,7 @@ func appProviderOf(source modelsource.Source) appProvider {
 		p.check = strings.TrimRight(config.DefaultBaseURL, "/")
 	case strings.EqualFold(source.ID, "codex"):
 		p.kind, p.signIn = appwire.ProviderBrowser, true
-	case strings.EqualFold(source.ID, claudemodel.ID):
+	case strings.EqualFold(source.ID, claudemodel.ID), strings.EqualFold(source.ID, agymodel.ID):
 		p.kind = appwire.ProviderAgent
 	case source.AddressOwned || modelsource.IsCustomID(source.ID):
 		p.kind = appwire.ProviderAddress
@@ -214,7 +215,11 @@ func (b *appBackend) providerView(p appProvider, sources modelsource.Set, rows m
 		_, held := rows[p.id]
 		view.SignedIn = found && held
 		view.KeyOptional = true
-		view.Plan = claudeCodeRowPlan(b.claudeStatus())
+		if p.id == agymodel.ID {
+			view.Plan = antigravityRowPlan(b.agyStatus())
+		} else {
+			view.Plan = claudeCodeRowPlan(b.claudeStatus())
+		}
 	case appwire.ProviderBrowser:
 		// The sign-in's key is a word naming where its tokens live, never a
 		// key a person could recognise, so no hint is drawn from it.
@@ -313,6 +318,11 @@ func (b *appBackend) CheckKey(provider, key string) (appwire.KeyCheck, error) {
 func (b *appBackend) CheckProvider(params appwire.KeyParams) (appwire.KeyCheck, error) {
 	p, ok := b.appProviderNamed(params.Provider)
 	if ok && p.kind == appwire.ProviderAgent {
+		if p.id == agymodel.ID {
+			ctx, cancel := context.WithTimeout(context.Background(), appConnectWait)
+			defer cancel()
+			return antigravityCheck(ctx, b.agyStatusNow()), nil
+		}
 		return claudeCodeCheck(b.claudeStatusNow()), nil
 	}
 	if !ok {
@@ -730,10 +740,14 @@ func (b *appBackend) SetProvider(params appwire.KeyParams) error {
 	}
 
 	if p.kind == appwire.ProviderAgent {
-		if _, err := config.ConnectClaudeCode(context.Background(), config.ProfileDir()); err != nil {
+		connect, forget := config.ConnectClaudeCode, b.forgetClaudeStatus
+		if p.id == agymodel.ID {
+			connect, forget = config.ConnectAntigravity, b.forgetAgyStatus
+		}
+		if _, err := connect(context.Background(), config.ProfileDir()); err != nil {
 			return appwire.Errorf(appwire.CodeBadParams, "%s", err.Error())
 		}
-		b.forgetClaudeStatus()
+		forget()
 		b.keysMoved(p.id)
 		b.providerChanged(p, "")
 		b.warmProviderModels()

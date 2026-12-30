@@ -316,3 +316,64 @@ func TestConnectClaudeCodeAsksForNoKeyAndSeedsItsModels(t *testing.T) {
 		t.Fatalf("the list said %q", output.String())
 	}
 }
+
+// fakeAgy writes a stand-in for the agy CLI that answers as agy 1.6.5 was
+// observed to, signed in or not.
+func fakeAgy(t *testing.T, signedIn bool) {
+	t.Helper()
+	status := "echo 'Not signed in.'; exit 1"
+	if signedIn {
+		status = "echo 'Signed in as someone@example.com (Google OAuth).'"
+	}
+	script := "#!/bin/sh\ncase \"$1\" in\n--version) echo '1.6.5';;\nlogin) " + status + ";;\n" +
+		"models) printf 'Fetching available models...\\ngemini-helium-high\\tGemini Helium (High)\\ngemini-helium-medium\\tGemini Helium (Medium)\\n';;\nesac\n"
+	fake := filepath.Join(t.TempDir(), "agy")
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEAF_AGY_BIN", fake)
+}
+
+// `codeaf connect antigravity` asks for no key: it finds the signed-in agy,
+// keeps the row and remembers the models the account lists. The sign-in's
+// address is never printed or kept.
+func TestConnectAntigravityAsksForNoKeyAndRemembersTheAccountsModels(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(config.ProfileDirEnv, dir)
+	fakeAgy(t, true)
+	output, restore := captureConnect(t)
+	defer restore()
+	if err := runConnect([]string{"antigravity"}); err != nil {
+		t.Fatalf("connect: %v (%q)", err, output.String())
+	}
+	if want := "antigravity is connected · agy 1.6.5 · Google OAuth · models: antigravity/gemini-helium-high, antigravity/gemini-helium-medium\n"; !strings.Contains(output.String(), want) {
+		t.Fatalf("connect said %q, want %q", output.String(), want)
+	}
+	if strings.Contains(output.String(), "@") {
+		t.Fatalf("connect printed the sign-in address: %q", output.String())
+	}
+	if got := config.ChatModelAt(dir); got != "antigravity/gemini-helium-medium" {
+		t.Fatalf("chat model = %q, want the preferred Antigravity model on a profile with nothing else", got)
+	}
+	output.Reset()
+	if err := runConnect(nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "antigravity · connected · your Antigravity sign-in") {
+		t.Fatalf("the list said %q", output.String())
+	}
+}
+
+func TestConnectAntigravitySignedOutSaysHowToSignIn(t *testing.T) {
+	t.Setenv(config.ProfileDirEnv, t.TempDir())
+	fakeAgy(t, false)
+	output, restore := captureConnect(t)
+	defer restore()
+	err := runConnect([]string{"antigravity"})
+	if err == nil {
+		t.Fatalf("connect succeeded signed out: %q", output.String())
+	}
+	if text := output.String(); !strings.Contains(text, "antigravity did not connect · run `agy login` and sign in\n") {
+		t.Fatalf("connect said %q", text)
+	}
+}

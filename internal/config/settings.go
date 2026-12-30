@@ -1188,6 +1188,8 @@ var OperatorEnvPins = []string{
 	// a shell alias a child process cannot start (internal/claudeagent). It is
 	// an executable path, so it is plumbing like the archive binary above.
 	"CODEAF_CLAUDE_BIN",
+	// CODEAF_AGY_BIN names the Antigravity CLI the same way (internal/agyagent).
+	"CODEAF_AGY_BIN",
 	// CODEAF_RELAY points a headless peer at the relay this host pairs through
 	// (internal/pair). It is an address, so it is plumbing for the same reason
 	// CODEAF_BASE_URL is. CODEAF_RELAY_ADMIN_KEY names the operator seed file

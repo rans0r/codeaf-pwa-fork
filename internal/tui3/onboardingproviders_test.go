@@ -202,9 +202,10 @@ func TestProviderChooserShowsEverySupportedProviderInOneFlatList(t *testing.T) {
 	a, _, _ := setupProviderApp(t, nil)
 	pageCounter := regexp.MustCompile(`\bof \d+\b`)
 	rows := a.setupProviderRows()
-	// Every registry provider and OpenRouter, less Claude Code, which is
-	// offered only where it is installed (the helper makes it absent).
-	if len(rows) != len(modelsource.Vendored()) {
+	// Every registry provider and OpenRouter, less Claude Code and
+	// Antigravity, each offered only where it is installed (the helper makes
+	// both absent).
+	if len(rows) != len(modelsource.Vendored())-1 {
 		t.Fatalf("registry providers=%v", rows)
 	}
 	for _, size := range []struct{ width, height int }{{120, 40}, {80, 24}, {40, 18}, {40, 12}, {40, 10}} {

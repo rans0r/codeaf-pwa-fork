@@ -46,6 +46,9 @@ func TestLaterProviderMenusShowTheInitialCatalogAndActualConnectionStatus(t *tes
 	here := claudeCodeHere
 	claudeCodeHere = func() bool { return true }
 	t.Cleanup(func() { claudeCodeHere = here })
+	agyHere := antigravityHere
+	antigravityHere = func() bool { return true }
+	t.Cleanup(func() { antigravityHere = agyHere })
 	// A persisted row without credentials must not acquire a connected badge.
 	services := append(a.sources.All(), modelsource.Connected{Source: testModelSource(t, "deepseek")})
 	a.sources = modelsource.NewSet(services...)

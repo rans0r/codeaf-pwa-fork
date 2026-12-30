@@ -664,6 +664,18 @@ func Vendored() []Source {
 			Listing:       ListingModels, Probe: listingProbe(), Preferred: opencodeGoPreferred,
 			PlanProof: Probe{Address: "/usage", Method: "GET", Accepts: []int{200}, Timeout: ProbeTimeout},
 		},
+		{
+			// ANTIGRAVITY IS THE PERSON'S OWN agy CLI, SIGNED IN ON THEIR OWN
+			// GOOGLE ACCOUNT, as Claude Code is their own `claude`. Nothing is
+			// dialled at this address: the service's transport
+			// (internal/agymodel) answers every request by running agy, and its
+			// key is only a sentinel. Its models are the account's own listing,
+			// remembered when it connects.
+			ID: "antigravity", Written: "antigravity", Name: "Antigravity", ServedAs: "Antigravity",
+			Address:  "http://antigravity.local/v1",
+			KeyShape: func(key string) bool { return strings.TrimSpace(key) == "antigravity" },
+			Listing:  ListingNone, Probe: Probe{}, Preferred: "gemini-helium-medium",
+		},
 	}
 }
 

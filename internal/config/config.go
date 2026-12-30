@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Agent-Field/codeaf/internal/agymodel"
 	"github.com/Agent-Field/codeaf/internal/calllog"
 	"github.com/Agent-Field/codeaf/internal/catalog"
 	"github.com/Agent-Field/codeaf/internal/claudemodel"
@@ -1033,6 +1034,16 @@ func ClientConfigFor(sources modelsource.Set, model string) provider.Config {
 		// one that works there (internal/session's clientConfig).
 		configured.APIKey = claudemodel.Sentinel
 		configured.HTTPClient = claudemodel.Client()
+		configured.BillingDoor = ""
+		configured.Billing = provider.BillingFact{}
+		configured.ModelPrice = func(string) (float64, float64, bool) { return 0, 0, false }
+	}
+	if strings.EqualFold(strings.TrimSpace(service.Source.ID), agymodel.ID) {
+		// agy answers on the person's own sign-in, as Claude Code does; a
+		// session that knows its folder replaces this client with one that
+		// works there.
+		configured.APIKey = agymodel.Sentinel
+		configured.HTTPClient = agymodel.Client()
 		configured.BillingDoor = ""
 		configured.Billing = provider.BillingFact{}
 		configured.ModelPrice = func(string) (float64, float64, bool) { return 0, 0, false }

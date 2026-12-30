@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/Agent-Field/codeaf/internal/agyagent"
+	"github.com/Agent-Field/codeaf/internal/agymodel"
 	"github.com/Agent-Field/codeaf/internal/catalog"
 	"github.com/Agent-Field/codeaf/internal/claudeagent"
 	"github.com/Agent-Field/codeaf/internal/claudemodel"
@@ -235,6 +237,10 @@ func SourceKeyAt(profileDir string, row PersistedSource, src modelsource.Source)
 		// read when a call is made, and a signed-out one refuses that call.
 		return claudemodel.Sentinel
 	}
+	if strings.EqualFold(strings.TrimSpace(src.ID), agymodel.ID) {
+		// The sign-in is agy's, for the reason Claude Code's is its own.
+		return agymodel.Sentinel
+	}
 	return sourceKeyFromRow(row, src)
 }
 
@@ -247,6 +253,9 @@ func CatalogHTTPClient(service modelsource.Connected) *http.Client {
 	}
 	if strings.EqualFold(strings.TrimSpace(service.Source.ID), claudemodel.ID) {
 		return claudemodel.Client()
+	}
+	if strings.EqualFold(strings.TrimSpace(service.Source.ID), agymodel.ID) {
+		return agymodel.Client()
 	}
 	return nil
 }
@@ -286,6 +295,10 @@ func sourceHomes(set modelsource.Set, profileDir string) modelsource.Set {
 		if strings.EqualFold(services[index].Source.ID, claudemodel.ID) {
 			services[index].Address = claudemodel.Address
 			services[index].Source.Address = claudemodel.Address
+		}
+		if strings.EqualFold(services[index].Source.ID, agymodel.ID) {
+			services[index].Address = agymodel.Address
+			services[index].Source.Address = agymodel.Address
 		}
 	}
 	return modelsource.NewSet(services...)
@@ -361,6 +374,9 @@ func resolvedSourceAddress(row PersistedSource, source modelsource.Source) strin
 	}
 	if strings.EqualFold(strings.TrimSpace(source.ID), claudemodel.ID) {
 		return claudemodel.Address
+	}
+	if strings.EqualFold(strings.TrimSpace(source.ID), agymodel.ID) {
+		return agymodel.Address
 	}
 	if modelsource.IsCustomID(source.ID) {
 		return strings.TrimRight(strings.TrimSpace(row.Address), "/")
@@ -444,6 +460,61 @@ func ConnectClaudeCode(ctx context.Context, profileDir string) (modelsource.Outc
 	// chosen model keeps it.
 	if strings.TrimSpace(APIKeyAt(profileDir)) == "" && ChatModelAt(profileDir) == "" {
 		_ = WriteChatModel(profileDir, claudemodel.ID+"/"+service.Source.Preferred)
+	}
+	outcome := modelsource.Outcome{Kind: modelsource.OutcomeConnected, Listed: true, Refreshed: true, Models: len(models)}
+	for _, m := range models {
+		outcome.ModelIDs = append(outcome.ModelIDs, m.ID)
+	}
+	return outcome, nil
+}
+
+// ConnectAntigravity connects the person's own agy CLI as a model service: its
+// row is kept and the account's model listing remembered.
+//
+// THERE IS NO SIGN-IN HERE, because codeaf never holds one. It refuses when
+// agy is not installed, not signed in, or lists no models, with the sentence
+// that says which. The models are the account's own listing, not a fixed
+// list, so connecting asks agy's service and needs the network.
+func ConnectAntigravity(ctx context.Context, profileDir string) (modelsource.Outcome, error) {
+	if err := ctx.Err(); err != nil {
+		return modelsource.Outcome{}, err
+	}
+	status := agyagent.ReadStatus(ctx)
+	switch {
+	case !status.Installed:
+		_, err := agyagent.Binary()
+		return modelsource.Outcome{}, err
+	case !status.LoggedIn:
+		return modelsource.Outcome{}, errors.New("Antigravity is installed but not signed in: run `agy login` and sign in")
+	}
+	models, err := agymodel.Models(ctx)
+	if err != nil {
+		return modelsource.Outcome{}, err
+	}
+	listed := true
+	row := PersistedSource{ID: agymodel.ID, Written: agymodel.ID, Listed: &listed}
+	if !AppMode() {
+		row.Key = agymodel.Sentinel
+	}
+	if err := persistConnectedSource(profileDir, row); err != nil {
+		return modelsource.Outcome{}, err
+	}
+	service, found := ResolveSources(profileDir, "", DefaultBaseURL).ByID(agymodel.ID)
+	if !found {
+		_ = DisconnectService(profileDir, agymodel.ID)
+		return modelsource.Outcome{}, errors.New("the Antigravity connection was not saved")
+	}
+	if err := catalog.Remember(CatalogOptionsFor(service, profileDir), models); err != nil {
+		_ = DisconnectService(profileDir, agymodel.ID)
+		return modelsource.Outcome{}, err
+	}
+	bumpSettingsGeneration()
+	// A profile with nothing else to talk with moves new conversations onto
+	// it, as a first connection of any service does.
+	if strings.TrimSpace(APIKeyAt(profileDir)) == "" && ChatModelAt(profileDir) == "" {
+		if preferred := agymodel.PreferredIn(models); preferred != "" {
+			_ = WriteChatModel(profileDir, agymodel.ID+"/"+preferred)
+		}
 	}
 	outcome := modelsource.Outcome{Kind: modelsource.OutcomeConnected, Listed: true, Refreshed: true, Models: len(models)}
 	for _, m := range models {
@@ -1035,6 +1106,8 @@ func SourceKeyOriginAt(profileDir, id string) (origin, label string) {
 		return "", ""
 	case strings.EqualFold(id, claudemodel.ID):
 		return KeyFromSignIn, "Claude Code"
+	case strings.EqualFold(id, agymodel.ID):
+		return KeyFromSignIn, "Antigravity"
 	}
 	for _, row := range PersistedSources(profileDir) {
 		if !strings.EqualFold(strings.TrimSpace(row.ID), id) {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Agent-Field/agentfield/sdk/go/ai"
+	"github.com/Agent-Field/codeaf/internal/agymodel"
 	"github.com/Agent-Field/codeaf/internal/claudemodel"
 	account "github.com/Agent-Field/codeaf/internal/config"
 	"github.com/Agent-Field/codeaf/internal/factory/jobctx"
@@ -788,7 +789,7 @@ func (a *Agent) endpointPatience(model string) float64 {
 // loop waits on this call, so it gets the hosted bound. A number the person
 // wrote in `response.patience` still applies, as it does everywhere.
 func summaryPatience(address, source string) float64 {
-	if lanes.PatienceIsAuto() && strings.EqualFold(strings.TrimSpace(source), claudemodel.ID) {
+	if lanes.PatienceIsAuto() && (strings.EqualFold(strings.TrimSpace(source), claudemodel.ID) || strings.EqualFold(strings.TrimSpace(source), agymodel.ID)) {
 		return 1
 	}
 	return lanes.PatienceFor(address, source)
@@ -979,7 +980,7 @@ func (a *Agent) completeWithNamedModel(ctx context.Context, purpose callPurpose,
 	var keepProjectReasoning func(*ai.Response, string)
 	// Claude Code's working conversation can be saved by its own runner.
 	// Only attach turn-scoped evidence to the transient request transport.
-	if purpose == purposeTurn && !strings.EqualFold(strings.TrimSpace(service.Source.ID), claudemodel.ID) {
+	if purpose == purposeTurn && !strings.EqualFold(strings.TrimSpace(service.Source.ID), claudemodel.ID) && !strings.EqualFold(strings.TrimSpace(service.Source.ID), agymodel.ID) {
 		ctx, messages, keepProjectReasoning = projectTaskMessages(ctx, messages)
 	}
 	if guard := a.config.ProjectSourceGuard; guard != nil {
@@ -1079,6 +1080,16 @@ func (c Config) clientConfig(model string, timeout time.Duration) provider.Confi
 			kept = filepath.Join(filepath.Dir(c.SessionFile), "claude-code-session.json")
 		}
 		configured.HTTPClient = claudemodel.ClientAt(claudemodel.Seat{Dir: c.Workspace, Kept: kept})
+	}
+	if strings.EqualFold(strings.TrimSpace(c.serviceFor(model).Source.ID), agymodel.ID) {
+		// A TURN ON ANTIGRAVITY IS agy WORKING IN THIS FOLDER, continuing the
+		// agy conversation whose id is kept beside the session
+		// (internal/agymodel's turn.go).
+		kept := ""
+		if c.SessionFile != "" {
+			kept = filepath.Join(filepath.Dir(c.SessionFile), "antigravity-session.json")
+		}
+		configured.HTTPClient = agymodel.ClientAt(agymodel.Seat{Dir: c.Workspace, Kept: kept})
 	}
 	return configured
 }
