@@ -394,8 +394,10 @@ func (h *Handler) revokePerson(handle string, leaving bool) error {
 	return nil
 }
 
-// soloJob removes the team assignment field from a solo response.
-func (h *Handler) soloJob(job *api.Job, stored factory.Item, caller string) {
+// soloJob removes the team assignment field from a solo response. r is the
+// read the job answers, which says whether its caller is this computer's
+// person.
+func (h *Handler) soloJob(r *http.Request, job *api.Job, stored factory.Item, caller string) {
 	it := api.ToItem(*job)
 	decisionPaused := factory.RecoveryPaused(stored)
 	canPauseDecision := h.recoveryPauseAvailable() && !decisionPaused && factory.CanPauseDecision(stored)
@@ -407,8 +409,12 @@ func (h *Handler) soloJob(job *api.Job, stored factory.Item, caller string) {
 	job.Can.Hold = job.Can.Hold || canPauseDecision
 	// Solo has one caller and no assignment field; its signed-in person still
 	// decides every waiting approval. Team approval keeps its owner checks.
+	// With no forge login, the person at this computer still passes the gates
+	// of a folder job or a Bitbucket one, which the approve route takes from
+	// them ([Handler.localFolderApprover]); offering approve there is what
+	// lets them, since without it the app shows no way forward.
 	if a := factory.JobApproval(it); !decisionPaused && a != nil && a.State == "waiting" {
-		job.Can.Approve = factory.NormalizeHandle(caller) != ""
+		job.Can.Approve = factory.NormalizeHandle(caller) != "" || r != nil && h.localFolderApprover(r, stored)
 	}
 	h.folderCan(job, stored)
 	job.AssignedTo = ""

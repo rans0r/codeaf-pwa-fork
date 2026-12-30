@@ -2,7 +2,9 @@ package serve_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http/httptest"
 	"os/exec"
 	"strings"
 	"testing"
@@ -195,5 +197,52 @@ func TestABitbucketFolderJobWithAPullRequestIsApprovedOnThisComputer(t *testing.
 		Stream:      &factory.Stream{Log: []factory.LogLine{{Text: "branch: factory/1-tidy"}}}})
 	if w := keyedRequest(f.h, fmt.Sprintf("/v1/jobs/%d/approve", it.ID), `{"commit":"`+approvedHead+`"}`, "approve-bb-pr"); w.Code != 200 {
 		t.Fatalf("approve = %d %s, want this computer to approve the Bitbucket folder job", w.Code, w.Body)
+	}
+}
+
+// THE APP OFFERS APPROVE WHERE THE APPROVAL WOULD BE TAKEN. A Personal factory
+// that connected Bitbucket and never GitHub has no forge login, and a job's
+// read offered approve only to a login, so a Bitbucket job held at its plan
+// showed Reject and no way forward although this computer's approval was
+// accepted (live round, security scan job). A read from another machine still
+// offers nothing, and a GitHub repository job still needs a login.
+func TestTheAppOffersApproveOnABitbucketJobWithoutGitHub(t *testing.T) {
+	f := personalWithoutGitHub(t)
+	if err := f.st.SetRepos([]string{"team/api", "acme/web"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.SetRepoForges(map[string]string{"team/api": factory.ForgeBitbucket}); err != nil {
+		t.Fatal(err)
+	}
+	plan := func(repo string) factory.Item {
+		return f.create(t, factory.Item{Repo: repo, Autonomy: factory.AutonomyManual, State: factory.StateNeedsYou, QKind: factory.QKindApprove, Question: "plan is ready · continue, or send it back?"})
+	}
+	canApprove := func(w *httptest.ResponseRecorder) bool {
+		t.Helper()
+		var body struct {
+			ID  string `json:"id"`
+			Can struct {
+				Approve bool `json:"approve"`
+			} `json:"can"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.ID == "" {
+			t.Fatalf("job read = %d %s (%v)", w.Code, w.Body, err)
+		}
+		return body.Can.Approve
+	}
+	bitbucket, github := plan("team/api"), plan("acme/web")
+	if !canApprove(verbRequest(f.h, "GET", fmt.Sprintf("/v1/jobs/%d", bitbucket.ID), "")) {
+		t.Fatal("a Bitbucket job at its plan offers no approve to this computer")
+	}
+	if canApprove(verbRequest(f.h, "GET", fmt.Sprintf("/v1/jobs/%d", github.ID), "")) {
+		t.Fatal("a GitHub repository job offers approve with no forge login")
+	}
+	far := httptest.NewRequest("GET", fmt.Sprintf("/v1/jobs/%d", bitbucket.ID), nil)
+	far.RemoteAddr = "192.0.2.1:1234"
+	far.Header.Set("Authorization", "Bearer "+config.AccessToken)
+	w := httptest.NewRecorder()
+	f.h.ServeHTTP(w, far)
+	if w.Code == 200 && canApprove(w) {
+		t.Fatal("a read from another machine offers approve as this computer")
 	}
 }
