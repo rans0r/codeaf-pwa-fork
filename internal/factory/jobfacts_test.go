@@ -97,3 +97,21 @@ func TestJobSourceAndRepoURL(t *testing.T) {
 		t.Fatalf("a bare name guessed %q", u)
 	}
 }
+
+// A repository watched as Bitbucket's links to bitbucket.org. Its jobs come
+// from Jira or a person, so until a pull request opens no address the forge
+// gave says where it lives, and the github.com guess named a repository on
+// another host, possibly someone else's (live round, security scan job).
+func TestABitbucketRepositorysAddressIsOnBitbucket(t *testing.T) {
+	typed := Item{Origin: OriginTerminal, Repo: "team/api"}
+	if u := RepoURLOn(typed, ForgeBitbucket); u != "https://bitbucket.org/team/api" {
+		t.Fatalf("repo url = %q, want bitbucket.org's", u)
+	}
+	opened := Item{Origin: OriginTerminal, Repo: "team/api", PullRequest: &PullRequest{URL: "https://bitbucket.org/Team/API/pull-requests/3"}}
+	if u := RepoURLOn(opened, ForgeBitbucket); u != "https://bitbucket.org/Team/API" {
+		t.Fatalf("repo url = %q, want the pull request's own address", u)
+	}
+	if u := RepoURLOn(typed, ""); u != "https://github.com/team/api" {
+		t.Fatalf("a GitHub repository's url = %q", u)
+	}
+}
