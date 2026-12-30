@@ -5,12 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/Agent-Field/codeaf/internal/connect"
+	"github.com/Agent-Field/codeaf/internal/factory"
 	factorybitbucket "github.com/Agent-Field/codeaf/internal/factory/bitbucket"
+	"github.com/Agent-Field/codeaf/internal/factory/inbox"
 	"github.com/Agent-Field/codeaf/internal/factory/store"
+	"github.com/Agent-Field/codeaf/internal/factory/watch"
 )
 
 // factoryBitbucketConnect proves an email and API token with Bitbucket and
@@ -130,12 +134,17 @@ func runFactoryBitbucket(ctx context.Context, profileDir string, args []string) 
 // followBitbucket follows the factory's pull requests on Bitbucket until ctx
 // ends, once every `every` ([factorybitbucket.FollowOpened]), so a merge, a
 // close, a check or a review made on Bitbucket reaches its job as GitHub's do
-// after each GitHub poll. With no Bitbucket account connected here a pass
-// reads nothing, and connecting one is noticed at the next pass.
+// after each GitHub poll. The same pass reads every watch over Bitbucket pull
+// requests ([factorybitbucket.PullsFeed]), filing the jobs it asks for. With
+// no Bitbucket account connected here a pass reads nothing, and connecting
+// one is noticed at the next pass.
 func followBitbucket(ctx context.Context, st *store.Store, profileDir string, every time.Duration) {
+	failing := map[string]int{}
 	for {
 		if client := factoryBitbucketClient(ctx, profileDir); client != nil {
-			_ = factorybitbucket.FollowOpened(ctx, factorybitbucket.NewSource(factorybitbucket.Over(client), nil), st)
+			api := factorybitbucket.Over(client)
+			_ = factorybitbucket.FollowOpened(ctx, factorybitbucket.NewSource(api, nil), st)
+			readBitbucketWatches(ctx, st, api, failing)
 		}
 		select {
 		case <-ctx.Done():
@@ -143,4 +152,49 @@ func followBitbucket(ctx context.Context, st *store.Store, profileDir string, ev
 		case <-time.After(every):
 		}
 	}
+}
+
+// readBitbucketWatches runs one pass of every watch over Bitbucket pull
+// requests that is not paused. A watch whose read keeps failing is read less
+// often, up to every tenth pass, so a token without a scope it needs is not
+// asked every minute; its source's trouble line says what is wrong.
+func readBitbucketWatches(ctx context.Context, st *store.Store, api *factorybitbucket.Client, failing map[string]int) {
+	watches, err := st.Watches()
+	if err != nil {
+		return
+	}
+	repos := watchedBitbucketRepos(st)
+	watched := func(repo string) bool {
+		return slices.ContainsFunc(repos, func(r string) bool { return strings.EqualFold(r, repo) })
+	}
+	for _, w := range watches {
+		if w.Paused || w.Source != watch.SourceBitbucketPulls {
+			continue
+		}
+		if n := failing[w.ID]; n > 0 && n%10 != 0 {
+			failing[w.ID]++
+			continue
+		}
+		feed := &factorybitbucket.PullsFeed{API: api, Watch: w, Watched: watched}
+		if _, err := inbox.PollOnce(ctx, feed, st, "", time.Now); err != nil {
+			failing[w.ID]++
+		} else {
+			delete(failing, w.ID)
+		}
+	}
+}
+
+// watchedBitbucketRepos are the watched repositories recorded as Bitbucket's.
+func watchedBitbucketRepos(st *store.Store) []string {
+	repos, err := st.Repos()
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, r := range repos {
+		if st.RepoForge(r) == factory.ForgeBitbucket {
+			out = append(out, r)
+		}
+	}
+	return out
 }

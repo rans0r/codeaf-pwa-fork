@@ -222,7 +222,7 @@ var stepEffects = map[string]EffectKind{
 
 	"factory_add": EffectCreate, "factory_start": EffectChange,
 	"factory_floor": EffectNone, "factory_status": EffectNone,
-	"factory_run": EffectChange, "factory_item": EffectChange, "factory_recipe": EffectChange,
+	"factory_run": EffectChange, "factory_item": EffectChange, "factory_recipe": EffectChange, "factory_watch": EffectChange,
 	"factory_answer": EffectChange, "factory_task": EffectCreate, "factory_act": EffectChange,
 	"factory_follow_pr": EffectChange, stagePRBaseSyncToolName: EffectChange,
 

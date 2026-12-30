@@ -57,12 +57,17 @@ const (
 const stageResultDescription = "This IS one stage of a factory item: follow its brief (independent parts may go to tasks). Successful done ends the step immediately; use final false for an intermediate report. findings: unresolved problems; until clean needs zero. Claims need evidence in their medium. Nothing is posted anywhere."
 const planEditDescription = "Propose stage changes: add sentences, skip or on named stages. Nothing changes by calling this: the runner applies it within the recipe's bounds; proof and a person's gate are never skipped. It never posts anywhere."
 
-func stageResultSchemaJSON(plan, repair bool) string {
-	// A plan names its files and publishes nothing; every other stage does the
-	// reverse. Words here cost money on every call, so each carries only its own.
+func stageResultSchemaJSON(plan, repair, review bool) string {
+	// A plan names its files and publishes nothing; a pull-request review
+	// reports comments and publishes no summary of its own; every other stage
+	// writes the summary. Words here cost money on every call, so each carries
+	// only its own.
 	required, ownField := `["done"]`, stagePublishSummaryField
-	if plan {
+	switch {
+	case plan:
 		required, ownField = `["done","files"]`, stageFilesField()
+	case review:
+		ownField = stageCommentsField()
 	}
 	repairField := ""
 	if repair {
@@ -94,6 +99,13 @@ const stagePublishSummaryField = `"publish_summary":{"type":"array","maxItems":3
 // which the factory keeps with the job for the person to open.
 func stageClaimFilesField() string {
 	return `"files":{"type":"array","maxItems":` + strconv.Itoa(factory.ClaimFilesMost) + `,"items":{"type":"string"},"description":"Files the evidence made (screenshot, log, recording), each up to ` + factory.ClaimFileMostWords + `, checkout-relative or in scratch. List every screenshot."}`
+}
+
+func stageCommentsField() string {
+	return `"comments":{"type":"array","maxItems":` + strconv.Itoa(factory.ReviewCommentsMost) + `,"items":{"type":"object","properties":{` +
+		`"path":{"type":"string","maxLength":` + strconv.Itoa(factory.ReviewPathMost) + `},"line":{"type":"integer","minimum":1},` +
+		`"text":{"type":"string","maxLength":` + strconv.Itoa(factory.ReviewCommentMostRunes) + `}},"required":["path","line","text"],"additionalProperties":false},` +
+		`"description":"Each finding on its repo-relative file and line as the pull request leaves it: the issue and a general fix, nothing else. Posted as review comments."},`
 }
 
 func stageFilesField() string {
@@ -156,6 +168,7 @@ type stageResultArgs struct {
 	Notes          []string                `json:"notes"`
 	Output         string                  `json:"output"`
 	Repair         *factory.CIRepairResult `json:"repair"`
+	Comments       []factory.ReviewComment `json:"comments"`
 }
 
 // parseStageResult reads the arguments into the result the door is handed,
@@ -183,7 +196,15 @@ func parseStageResult(args json.RawMessage) (factory.StageResult, string) {
 			files = []string{}
 		}
 	}
+	comments, why := factory.CleanReviewComments(parsed.Comments)
+	if why != "" {
+		return factory.StageResult{}, "Invalid arguments: " + why + "."
+	}
+	if len(comments) == 0 {
+		comments = nil
+	}
 	result := factory.StageResult{
+		Comments:   comments,
 		Checkpoint: !final,
 		Files:      files,
 		Repair:     parsed.Repair, PublishSummary: cleanNames(parsed.PublishSummary),
@@ -218,7 +239,7 @@ func parseStageResult(args json.RawMessage) (factory.StageResult, string) {
 // and a refusal is read back as `not reported: <why>` in the same turn, so the
 // model can put the report right and call again.
 func (a *Agent) stageResultTool() bare.Tool {
-	schema := stageResultSchemaJSON(a.config.PlanStage, a.config.RepairStage)
+	schema := stageResultSchemaJSON(a.config.PlanStage, a.config.RepairStage, a.config.ReviewStage)
 	return bare.Tool{
 		Name:        stageResultToolName,
 		Description: stageResultDescription,

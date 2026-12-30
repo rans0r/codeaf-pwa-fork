@@ -225,6 +225,11 @@ type StepResult struct {
 	// Cases is each test the step's command named ([factory.TestCase]), sent
 	// only to a factory that admits them ([ReportAdmits.TestCases]).
 	Cases []factory.TestCase `json:"cases,omitempty"`
+
+	// Comments are a pull-request review's findings ([factory.ReviewComment]),
+	// which the publish posts; a review job's worker and factory are one
+	// program, so no older factory is sent them.
+	Comments []factory.ReviewComment `json:"comments,omitempty"`
 }
 
 // stepResultWire is one step's report in the wire's words, both ways a
@@ -240,13 +245,13 @@ type StepResult struct {
 // one a factory older than it refuses a worker's whole report for.
 func stepResultWire(r factory.StageResult) *StepResult {
 	return &StepResult{VerificationFailureKey: r.VerificationFailureKey, Files: r.Files, Repair: r.Repair, PublishSummary: r.PublishSummary, Tests: r.Tests, Cases: factory.CloneTestCases(r.Cases), Done: r.Done, Findings: r.Findings, Claims: mapList(r.Claims, fromClaim),
-		Output: r.Output, Exit: r.Exit, Notes: r.Notes, Cost: r.Spent, Chat: r.Chat}
+		Output: r.Output, Exit: r.Exit, Notes: r.Notes, Cost: r.Spent, Chat: r.Chat, Comments: r.Comments}
 }
 
 // stageResultItem is [stepResultWire] read back.
 func stageResultItem(r StepResult) factory.StageResult {
 	return factory.StageResult{VerificationFailureKey: r.VerificationFailureKey, Files: r.Files, Repair: r.Repair, PublishSummary: r.PublishSummary, Tests: r.Tests, Cases: factory.CloneTestCases(r.Cases), Done: r.Done, Findings: r.Findings, Claims: mapList(r.Claims, toClaim),
-		Output: r.Output, Exit: r.Exit, Notes: r.Notes, Spent: r.Cost, Chat: r.Chat}
+		Output: r.Output, Exit: r.Exit, Notes: r.Notes, Spent: r.Cost, Chat: r.Chat, Comments: r.Comments}
 }
 
 // WorkerJob is the job as the worker holding its lease pulls it: [FromItem],

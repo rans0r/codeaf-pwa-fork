@@ -1158,6 +1158,7 @@ func assembleEngine(hello remote.Hello, workspace, sessionFlag, launchDir string
 		floorStore = engineFactory(proc.ProfileDir)
 		cfg.Factory = factoryDoor(floorStore)
 		cfg.Recipe = recipeDoor(floorStore, workspace)
+		cfg.Watches = watchDoor(floorStore)
 		cfg.FactoryItem = itemDoor(floorStore, workspace)
 		// And `factory_run`'s, the manager's pen, on the same law.
 		cfg.FactoryRun = runDoor(floorStore, workspace, proc.ProfileDir)

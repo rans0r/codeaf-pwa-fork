@@ -878,6 +878,11 @@ type Job struct {
 	PipelineDecided bool `json:"pipeline_decided,omitempty"`
 	// SelectedPipeline is the named pipeline selected for the job, if any.
 	SelectedPipeline string `json:"selected_pipeline,omitempty"`
+	// Watch is the watch that filed the job, with the steps it runs and what
+	// its approval publishes ([factory.WatchJob]); absent for every other job.
+	// The worker that runs the job reads it to offer a step its comments and
+	// to publish them.
+	Watch *factory.WatchJob `json:"watch,omitempty"`
 	// StartRules are the ask-first and never lines the job was started under
 	// (factory.StartRules); RuleHold is the rule and file that make its
 	// approval a person's (factory.Item.RuleHold): the plan's, by a planned

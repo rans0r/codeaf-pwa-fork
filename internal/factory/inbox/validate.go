@@ -61,7 +61,7 @@ func Validate(e Entry) (Entry, error) {
 	switch {
 	case e.Source == "":
 		return e, errors.New("source is required: name the system the work comes from, such as inbox:ops")
-	case reservedSources[e.Source]:
+	case reservedSources[e.Source], watchSource(e.Source) && (e.Watch == nil || e.Source != factory.WatchSource(e.Watch.ID)):
 		return e, fmt.Errorf("source %q is the factory's own; name the outside system instead", e.Source)
 	case !sourceName.MatchString(e.Source):
 		return e, errors.New("source must be a lowercase name, such as jira or inbox:ops")
@@ -105,6 +105,13 @@ func Validate(e Entry) (Entry, error) {
 		return e, errors.New("trust must be owner, collaborator or stranger")
 	}
 	return e, nil
+}
+
+// watchSource says source is a watch's (watch:<id>), which only that watch's
+// own feed may file under.
+func watchSource(source string) bool {
+	front, _, _ := strings.Cut(source, ":")
+	return front == factory.WatchSourcePrefix
 }
 
 var shortPriority = map[string]string{"urgent": "p0", "high": "p1", "medium": "p2", "low": "p3"}

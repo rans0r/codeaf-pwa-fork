@@ -39,7 +39,12 @@ const pagesMost = 20
 
 // tokenScopes are the Atlassian API token scopes the connector needs, named in
 // the error a refused credential produces so a person knows what to grant.
-const tokenScopes = "read:repository:bitbucket, write:repository:bitbucket, read:pullrequest:bitbucket, write:pullrequest:bitbucket, " + workspaceScope
+const tokenScopes = "read:repository:bitbucket, write:repository:bitbucket, read:pullrequest:bitbucket, write:pullrequest:bitbucket, " + workspaceScope + ", " + AccountScope
+
+// AccountScope is the scope that reads whose token it is, which the review
+// feed needs to find the pull requests that name that account as reviewer. A
+// token without it still connects and opens pull requests.
+const AccountScope = "read:user:bitbucket"
 
 // API is what [Source] needs from Bitbucket Cloud. [Client] is the real one;
 // a test may fake it.
@@ -124,6 +129,9 @@ type Pull struct {
 	MergeCommit string
 	ClosedBy    string
 	UpdatedOn   time.Time
+	// Author is who opened the pull request, by display name, and
+	// AuthorNickname by nickname.
+	Author, AuthorNickname string
 }
 
 // Participant is one person's standing on a pull request. State is
@@ -523,6 +531,7 @@ type pullJSON struct {
 	} `json:"merge_commit"`
 	ClosedBy  *userJSON `json:"closed_by"`
 	UpdatedOn time.Time `json:"updated_on"`
+	Author    *userJSON `json:"author"`
 }
 
 func (r pullJSON) pull() Pull {
@@ -541,6 +550,9 @@ func (r pullJSON) pull() Pull {
 	}
 	if r.ClosedBy != nil {
 		p.ClosedBy = firstOf(r.ClosedBy.Nickname, r.ClosedBy.DisplayName)
+	}
+	if r.Author != nil {
+		p.Author, p.AuthorNickname = firstOf(r.Author.DisplayName, r.Author.Nickname), r.Author.Nickname
 	}
 	for _, u := range r.Reviewers {
 		if u.UUID != "" {

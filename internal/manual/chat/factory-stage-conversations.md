@@ -34,6 +34,9 @@ Every stage is given these two tools:
   claims with their evidence, notes for the stages after it, and what it did and found (a plan
   step writes its whole plan there, for the steps after it).
   It answers `reported`. A successful done report ends the step immediately, without another model reply.
+  A step of a Factory watch job that posts line comments also has `comments`: each finding's
+  `path`, `line` and `text`, posted on the pull request only when you approve the job (see
+  "Factory watches").
   Use `final: false` for an intermediate report that can change (see a step that reports again).
 - `plan_edit` proposes adding, skipping or switching on stages. It answers
   `proposed · the runner applies it within the recipe's bounds`; nothing changes from the

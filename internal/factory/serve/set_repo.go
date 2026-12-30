@@ -80,10 +80,10 @@ func (h *Handler) setRepo(w http.ResponseWriter, r *http.Request, it factory.Ite
 		h.refuse(w, 409, SetRepoForge, "conflict", "", nil, factory.JobState(it))
 		return
 	}
-	stages := factory.CopyStages(factory.DefaultRecipe().For(it.Kind))
+	stages := factory.CopyStages(factory.DefaultRecipe().ForJob(it))
 	if h.seam.RecipeAt != nil {
 		if recipe, _, _, err := h.seam.RecipeAt(repo); err == nil {
-			if steps := recipe.For(it.Kind); len(steps) > 0 {
+			if steps := recipe.ForJob(it); len(steps) > 0 {
 				stages = factory.CopyStages(steps)
 			}
 		}

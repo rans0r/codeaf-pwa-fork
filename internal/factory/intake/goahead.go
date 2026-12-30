@@ -243,7 +243,7 @@ func (in *Intake) startGoAhead(ctx context.Context, it factory.Item, c covering,
 			return errMoved
 		}
 		if file != nil {
-			cur.Stages = factory.CopyStages(file.Recipe().For(cur.Kind))
+			cur.Stages = factory.CopyStages(file.Recipe().ForJob(*cur))
 			cur.SelectedPipeline = "default"
 			cur.StartRules, cur.RuleHold = pipeline.StartRulesOf(*file), ""
 			file.DecideJobPipeline(cur, now, "")
@@ -335,7 +335,7 @@ func (in *Intake) startScheduled(ctx context.Context, it factory.Item, sw factor
 			return nil
 		}
 		if file != nil {
-			cur.Stages = factory.CopyStages(file.Recipe().For(cur.Kind))
+			cur.Stages = factory.CopyStages(file.Recipe().ForJob(*cur))
 			cur.SelectedPipeline = "default"
 			cur.StartRules, cur.RuleHold = pipeline.StartRulesOf(*file), ""
 			file.DecideJobPipeline(cur, now, "")

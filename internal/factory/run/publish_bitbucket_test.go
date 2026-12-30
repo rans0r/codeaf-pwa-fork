@@ -1,6 +1,7 @@
 package run
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -126,5 +127,86 @@ func TestAComputerApprovalPublishesABitbucketRepositoryJob(t *testing.T) {
 	}
 	if opened := g.settle(t); opened.State != factory.StateShipped || opened.PullRequest == nil {
 		t.Fatalf("publish = state %q status %+v pr %+v", opened.State, opened.PublishStatus, opened.PullRequest)
+	}
+}
+
+// reviewSource posts a watch job's findings and records what it was handed.
+type reviewSource struct {
+	fakeSource
+	posted []factory.ReviewComment
+	report string
+}
+
+func (s *reviewSource) PostReview(_ context.Context, it factory.Item, comments []factory.ReviewComment, before func(context.Context) error) (string, error) {
+	if err := before(context.Background()); err != nil {
+		return "", err
+	}
+	s.posted = append(s.posted, comments...)
+	return it.Watch.Pull.URL, nil
+}
+
+func (s *reviewSource) PostReport(_ context.Context, it factory.Item, text string, before func(context.Context) error) (string, error) {
+	if err := before(context.Background()); err != nil {
+		return "", err
+	}
+	s.report = text
+	return it.Watch.Pull.URL + "#comment-1", nil
+}
+
+// watchRig is a landed watch job whose finished step reported findings.
+func watchRig(t *testing.T, publish string) (publishRig, *reviewSource, string) {
+	t.Helper()
+	const pr = "https://bitbucket.org/team/api/pull-requests/7"
+	g := newPublishRig(t, factory.Item{
+		Kind: factory.KindIssue, Repo: "team/api", Title: "Review my PRs · PR #7: Fix login", URL: pr,
+		Origin: "watch:0a1b2c3d", SourceRef: "watch:0a1b2c3d:" + factory.PullKey("team/api", 7, "0123456789ab"),
+		Watch: &factory.WatchJob{ID: "0a1b2c3d", Publish: publish, Pull: &factory.PullTarget{Repo: "team/api", Number: 7, Commit: "0123456789ab", URL: pr}},
+	})
+	src := &reviewSource{}
+	g.r.opts.Source = func(string) factory.Source { return src }
+	g.r.opts.OnBitbucket = func(factory.Item) bool { return true }
+	head := mustGit(t, g.dir, "rev-parse", "HEAD")
+	if err := g.st.Update(g.id, func(it *factory.Item) error {
+		it.HeadCommit = head
+		it.Stream.Phases = append(it.Stream.Phases, factory.Phase{Name: "critique", State: factory.PhaseDone, Result: &factory.StageResult{Done: true, Output: "Two issues.",
+			Comments: []factory.ReviewComment{{Path: "api/login.go", Line: 42, Text: "Unchecked error; return it."}}}})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.Publish(g.id, computerTrailer+" "+head); err != nil {
+		t.Fatal(err)
+	}
+	return g, src, pr
+}
+
+// A WATCH JOB PUBLISHES THE WAY ITS WATCH SAID, on the pull request it is
+// about, and never pushes or opens a pull request: line comments each on its
+// line, a report as one comment, or nothing at all.
+func TestAnApprovedWatchJobPublishesAsItsWatchSaidAndPushesNothing(t *testing.T) {
+	for _, tc := range []struct {
+		publish, link, last string
+		comments            int
+		report              string
+	}{
+		{factory.PublishLineComments, "", "posted 1 review comment · ", 1, ""},
+		{factory.PublishComment, "#comment-1", "posted the report as a comment · ", 0, "Two issues."},
+		{factory.PublishNothing, "", "approved · this watch posts nothing", 0, ""},
+	} {
+		g, src, pr := watchRig(t, tc.publish)
+		done := g.settle(t)
+		want := pr + tc.link
+		if done.State != factory.StateShipped || done.PullRequest != nil || done.CommentURL != want || done.PublishError != "" {
+			t.Fatalf("%s: state %q pr %+v comment %q error %q", tc.publish, done.State, done.PullRequest, done.CommentURL, done.PublishError)
+		}
+		if len(src.posted) != tc.comments || src.report != tc.report || len(src.got) != 0 {
+			t.Fatalf("%s: posted %+v, report %q, wrote %+v", tc.publish, src.posted, src.report, src.got)
+		}
+		if out := mustGit(t, g.bare, "for-each-ref"); out != "" {
+			t.Fatalf("%s: a watch job pushed: %s", tc.publish, out)
+		}
+		if last := done.Stream.Log[len(done.Stream.Log)-1].Text; !strings.Contains(last, tc.last) {
+			t.Fatalf("%s: last line = %q", tc.publish, last)
+		}
 	}
 }

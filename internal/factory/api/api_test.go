@@ -119,6 +119,21 @@ func TestSelectedPipelineSurvivesSnapshotRoundTrip(t *testing.T) {
 	}
 }
 
+// A WATCH JOB'S STAMP CROSSES THE WIRE WHOLE: the worker that runs it reads
+// the steps, what approval publishes and the pull request from its own copy.
+func TestAWatchJobsStampSurvivesTheWire(t *testing.T) {
+	stamp := &factory.WatchJob{ID: "0a1b2c3d", Name: "Review my PRs", Publish: factory.PublishLineComments,
+		Stages: []factory.Stage{{Name: "critique", Kind: factory.StageChat, Ask: "review it", Until: factory.UntilDone, On: true}},
+		Pull:   &factory.PullTarget{Repo: "team/api", Number: 7, Commit: "0123456789ab", URL: "https://bitbucket.org/team/api/pull-requests/7"}}
+	got := wire(t, factory.Snapshot{Items: []factory.Item{{ID: 1, Kind: factory.KindIssue, Watch: stamp}, {ID: 2, Kind: factory.KindIssue}}})
+	if w := got.Items[0].Watch; w == nil || w.ID != stamp.ID || w.Publish != stamp.Publish || len(w.Stages) != 1 || w.Stages[0].Ask != "review it" || w.Pull == nil || *w.Pull != *stamp.Pull {
+		t.Fatalf("watch = %+v", w)
+	}
+	if got.Items[1].Watch != nil {
+		t.Fatal("a job no watch filed carries a watch")
+	}
+}
+
 // TestFixtureRoundTrips: the fixture floor the TUI page is drawn from comes
 // back whole.
 func TestFixtureRoundTrips(t *testing.T) {
